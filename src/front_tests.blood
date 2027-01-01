@@ -13,7 +13,7 @@ priv fn body_of(r: http.Response) -> str {
 priv fn signed_in(key: str) -> str { "Cookie: other=1; $COOKIE${cookie_value(key)}\r\n" }
 
 /// All pages, with an event, an error and a recording in the store.
-const PAGES_ALL: [str; 27] = ["/", "/?range=24h&metric=views", "/?range=7d&f=%24pathname%3D%2F", "/?range=all", "/events", "/events?event=paid", "/events/new", "/people", "/people?find=ad%25a", "/person?id=ada", "/replays", "/errors", "/sql", "/setup", "/funnels", "/funnels?s=paid&s=%2F&range=all&by=%24browser", "/retention", "/retention?every=Month&first=paid", "/heatmaps", "/cohorts", "/cohort", "/feature-flags", "/flag", "/experiments", "/experiment", "/surveys", "/ai"]
+const PAGES_ALL: [str; 28] = ["/", "/?range=24h&metric=views", "/?range=7d&f=%24pathname%3D%2F", "/?range=all", "/events", "/events?event=paid", "/events/new", "/people", "/people?find=ad%25a", "/person?id=ada", "/replays", "/errors", "/sql", "/setup", "/trends", "/funnels", "/funnels?s=paid&s=%2F&range=all&by=%24browser", "/retention", "/retention?every=Month&first=paid", "/heatmaps", "/cohorts", "/cohort", "/feature-flags", "/flag", "/experiments", "/experiment", "/surveys", "/ai"]
 
 test "nothing but the front door is open without the key" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.tasks.PoolTasks, People.Memory, Store.Disk("/d", false), Desk.Disk("/d"), Replays.Disk("/d"), Heat.Disk("/d"), Maps.Disk("/d"), Crowd.Here, Front } {

@@ -4,8 +4,8 @@ namespace bloodstat
 priv fn wordmark() -> str { "<svg viewBox=\"3 -69 433 71\" role=\"img\" aria-label=\"Bloodstat\"><path d=\"$NAME_PATH\"/></svg>" }
 
 /// The pages in the menu, with a little room between groups: what happens, who does it, what you try out, and what breaks or costs money.
-const MENU: [(str, str); 18] = [
-    ("/", "Overview"), ("/events", "Events"), ("/funnels", "Funnels"), ("/retention", "Retention"), ("/heatmaps", "Heatmaps"), ("/replays", "Replays"), ("", ""),
+const MENU: [(str, str); 19] = [
+    ("/", "Overview"), ("/events", "Events"), ("/trends", "Trends"), ("/funnels", "Funnels"), ("/retention", "Retention"), ("/heatmaps", "Heatmaps"), ("/replays", "Replays"), ("", ""),
     ("/people", "People"), ("/cohorts", "Cohorts"), ("", ""), ("/feature-flags", "Flags"), ("/experiments", "Experiments"), ("/surveys", "Surveys"), ("", ""),
     ("/errors", "Errors"), ("/ai", "AI"), ("/sql", "SQL"), ("/setup", "Set up"),
 ]
@@ -45,6 +45,7 @@ pub fn page_answer(req: http.Request, ask: Ask) -> http.Response needs { Maps, S
         "/" => overview(ask)
         "/events" => events_page(ask)
         "/events/new" => http.Response.text(200, event_rows(ask)).with_content_type("text/html; charset=utf-8").with_added_header("Cache-Control", "no-store")
+        "/trends" => trends_page(ask)
         "/funnels" => funnels_page(ask)
         "/retention" => retention_page(ask)
         "/people" => people_page(ask)
@@ -379,7 +380,7 @@ priv fn overview(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys
 /// Back to the page that made a chart, if one of ours did.
 priv fn insight_link(c: Chart) -> str {
     let to = (Fields.read(c.sql) ?? Fields {}).text("bloodstat_page")
-    if to.starts_with("/funnels?") || to.starts_with("/retention?") { "<a href=\"${esc(to)}\">Open</a>" } else { "" }
+    if to.starts_with("/trends?") || to.starts_with("/funnels?") || to.starts_with("/retention?") { "<a href=\"${esc(to)}\">Open</a>" } else { "" }
 }
 
 priv fn right_now(ask: Ask) -> str needs { Store, People, Desk, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {

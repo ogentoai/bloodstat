@@ -32,6 +32,32 @@ The SQL is the part of PostHog's HogQL that questions about events need:
 - **People:** `person_id IN COHORT 'Regulars'`, and `person_id IN (SELECT person_id FROM events WHERE …)`.
 - **Values:** `{"query": {"kind": "HogQLQuery", "query": "… WHERE event = {name}", "values": {"name": "order paid"}}}` puts a value in safely. A list goes with `IN {names}`.
 
+## Compare a trend with the time before
+
+Send this to `POST /api/projects/1/query/` to count orders on January 8–14 and January 1–7.
+
+```json
+{
+  "query": {
+    "kind": "TrendsQuery",
+    "series": [{"kind": "EventsNode", "event": "order"}],
+    "interval": "day",
+    "dateRange": {"date_from": "2026-01-08", "date_to": "2026-01-14"},
+    "compareFilter": {"compare": true}
+  }
+}
+```
+
+In `results`, the rows for the time you asked for come first. Each row has `compare: true` and a `compare_label` of `"current"` or `"previous"`. Read each row's own `days` alongside its `data`. With a breakdown, match rows by `order` and `breakdown_value`. The top values can differ between periods, and `hasMore` is true if either period had more values. Leave out `compareFilter` or set `compare` to `false` for the usual rows without these fields.
+
+The previous period ends just before the first one starts. It covers the same span on the server's local clock, including both ends. With `explicitDate` and a start timestamp that includes a time zone, the span is measured in elapsed milliseconds. For example, `-7d` through today includes eight dates, so the comparison uses the eight dates before them. With `wStart`, `mStart`, `qStart` or `yStart` and no `date_to`, it uses the whole previous week, month, quarter or year.
+
+### Choose another start
+
+Set `"compareFilter": {"compare": true, "compare_to": "-4w"}` to move the start back four weeks. The January 8–14 example then compares with December 11–17. The range keeps its length even when the periods overlap. A month back from March 31 starts on the last day of February.
+
+Use a negative whole number with `M` (minutes), `h`, `d`, `w`, `m` (months), `q` or `y`. The start moves on the local calendar. Both ends must exist on the server's clock. For a day-based relative range ending now, hourly and minute charts include the whole final comparison day. Explicit ranges and rolling hours or minutes keep their original span. The [Trends page](tour.md#trends) turns a chosen start date into an offset in days.
+
 ## Addresses
 
 All of them start with `/api/projects/1/`.
@@ -71,7 +97,7 @@ In SQL, an error is `properties.$issue`. In the API that is the `fingerprint` of
 - **Not yet:** deleting one person. With `--keep`, everything older than some days is deleted.
 - **One of each:** one project, one key and one dashboard. The key reads and changes everything, and has no scopes.
 - **Less SQL:** there are no joins and no `WITH`.
-- **Fewer kinds of questions.** A `TrendsQuery` splits by one property, a `FunnelsQuery` counts steps in their order, and an `ExperimentQuery` compares funnels and means. None of them can compare with the time before. What Bloodstat can't answer, it refuses with a reason.
+- **Fewer kinds of questions.** A `TrendsQuery` splits by one property and can compare with the time before. Comparisons for other kinds of questions are not supported. A `FunnelsQuery` counts steps in their order, and an `ExperimentQuery` compares funnels and means. What Bloodstat can't answer, it refuses with a reason.
 - **No list of test accounts.** `filterTestAccounts` leaves nobody out. Put such conditions in `properties`.
 - **Flags, cohorts, experiments and surveys** take the fields of PostHog's API, and refuse a name that isn't one of them. A typing mistake can't turn a flag on for everybody. [What isn't there](flags.md#things-to-know)
 - **Types of groups** get their number when an app first says something about one, so it can be another number than in PostHog.

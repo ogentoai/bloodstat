@@ -59,6 +59,55 @@ priv fn keep_form(query: str, back: str, name: str) -> str {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// Trends
+
+priv fn trend_dates(first: str, last: str, earlier: str) -> Result<str, str> {
+    let a = calendar_day(first) ?? return .Err("Choose a valid start date.")
+    let b = calendar_day(last) ?? return .Err("Choose a valid end date.")
+    if b < a { return .Err("The end must be on or after the start.") }
+    if earlier.len() == 0 { return .Ok("") }
+    let c = calendar_day(earlier) ?? return .Err("Choose a valid comparison date.")
+    if c >= a { return .Err("Choose a comparison date before the start.") }
+    .Ok(",\"compare_to\":\"-${(a - c) / DAY_MS}d\"")
+}
+
+priv fn trends_page(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let today = floor_div(local_now(ask.now), DAY_MS) * DAY_MS
+    let event = ask.get("event").trim()
+    if event.len() == 0 { event = "$$pageview" }
+    let first = if ask.query.len() == 0 { show_time(today - 7 * DAY_MS)[0..10].clone() } else { ask.get("from") }
+    let last = if ask.query.len() == 0 { show_time(today - DAY_MS)[0..10].clone() } else { ask.get("to") }
+    let earlier = ask.get("before")
+    let top = "<div class=\"top\"><h1>Trends</h1></div><form class=\"line\"><label>Event or page <input name=\"event\" size=\"14\" list=\"events\" required value=\"${esc(event)}\"></label><label>From <input type=\"date\" name=\"from\" required value=\"${esc(first)}\"></label><label>Through <input type=\"date\" name=\"to\" required value=\"${esc(last)}\"></label><label>Compare from <input type=\"date\" name=\"before\" value=\"${esc(earlier)}\"></label><button>Show</button>${event_choices(ask.now)}</form><p class=\"soft\">Leave Compare from blank for the previous period. Both periods cover the same number of days.</p>"
+    let offset = match trend_dates(first, last, earlier) {
+        .Ok(x) => x.clone()
+        .Err(why) => return page("Trends", "/trends", "$top<p class=\"wrong\">${esc(why)}</p>")
+    }
+    let q = "{\"kind\":\"TrendsQuery\",\"series\":[${step_json(event)}],\"interval\":\"day\",\"dateRange\":{\"date_from\":\"$first\",\"date_to\":\"$last\"},\"compareFilter\":{\"compare\":true$offset}}"
+    let back = "/trends?event=${encode(event)}&from=$first&to=$last&before=$earlier"
+    match run_insight(source_of(q), ask.now) {
+        .Ok(.Trends { periods, .. }) => {
+            let out = "$top<div class=\"lists\">"
+            for k in 0..periods.len() {
+                let p = periods[k]
+                out.push("<section><header><h2>${if k == 0 { "Current" } else { "Previous" }}</h2><span class=\"soft\">${show_time(p.from)[0..10]} to ${show_time(p.to)[0..10]}</span></header><div class=\"big\">${pretty(p.lines[0].total)}</div>${if p.starts.len() > 1 { draw_trends(p, "day", source_of(q)) } else { "" }}</section>")
+            }
+            out.push("</div><div style=\"margin-top:32px\">${keep_form(q, back, step_title(event))}</div>")
+            page("Trends", "/trends", out)
+        }
+        .Err(why) => page("Trends", "/trends", "$top<p class=\"wrong\">${esc(why)}</p>")
+        _ => wrong_input("Expected a trend.")
+    }
+}
+
+test "calendar dates for a comparison" {
+    assert trend_dates("2024-03-01", "2024-03-01", "2024-02-28") is .Ok(s) && s.contains("-2d")
+    assert trend_dates("2023-02-29", "2023-03-01", "") is .Err(_)
+    assert trend_dates("2024-03-01", "2024-02-29", "") is .Err(_)
+    assert trend_dates("2024-03-01", "2024-03-02", "2024-03-01") is .Err(_)
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // Funnels
 
 /// A row of tubes. Each holds as much as there is left of the people who began.
@@ -231,22 +280,39 @@ pub fn draw_insight(i: Insight, q: Fields) -> str {
             bars(rows)
         }
         .Retention { every, rows } => kept_table(every, rows)
-        .Trends { starts, every, lines, .. } => {
-            let show = (Fields.read(q.raw("trendsFilter")) ?? Fields {}).text("display")
-            if show == "BoldNumber" { return "<div class=\"big\">${pretty(if lines.len() > 0 { lines[0].total } else { 0.0 })}</div><div class=\"soft\">${if lines.len() > 0 { esc(event_name(lines[0].label)) } else { "" }}</div>" }
-            if is_one_of(["ActionsBarValue", "ActionsPie", "ActionsTable", "WorldMap"], show) {
-                let rows: Vec<(str, f64, str)> = [(line_name(t, lines), t.total, pretty(t.total)) for t in lines]
-                rows.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { a.0.cmp(b.0) } }
-                return bars(rows)
+        .Trends { every, periods } => {
+            if periods.len() == 1 { return draw_trends(periods[0], every, q) }
+            let out = "<div class=\"lists\">"
+            for k in 0..periods.len() {
+                let p = periods[k]
+                let n: u64 = if every == "hour" || every == "minute" { 16 } else { 10 }
+                out.push("<div><b>${if k == 0 { "Current" } else { "Previous" }}</b> <span class=\"soft\">${show_time(p.from)[0..n]} to ${show_time(p.to)[0..n]}</span>${draw_trends(p, every, q)}</div>")
             }
-            let labels = [if every == "hour" || every == "minute" { "${day_name(t)}, ${show_time(t)[11..16]}" } else { day_name(t) } for t in starts]
-            let marks: Vec<(u64, str)> = []
-            for k in 0..labels.len() { if k == 0 || k + 1 == labels.len() || k == labels.len() / 2 { marks.push((k, labels[k].clone())) } }
-            if lines.len() == 1 { return line_chart(Series { unit: event_name(lines[0].label), labels, marks, values: lines[0].values.clone() }) }
-            let named: Vec<(str, Vec<f64>)> = [(line_name(t, lines), t.values.clone()) for t in lines]
-            many_lines(named, labels, marks)
+            out.push("</div>")
+            out
         }
     }
+}
+
+priv fn draw_trends(p: TrendPeriod, every: str, q: Fields) -> str {
+    let starts = p.starts
+    let lines = p.lines
+    let show = (Fields.read(q.raw("trendsFilter")) ?? Fields {}).text("display")
+    if show == "BoldNumber" && lines.len() <= 1 { return "<div class=\"big\">${pretty(if lines.len() > 0 { lines[0].total } else { 0.0 })}</div><div class=\"soft\">${if lines.len() > 0 { esc(line_name(lines[0], lines)) } else { "" }}</div>" }
+    if is_one_of(WHOLE, show) {
+        let rows: Vec<(str, f64, str)> = [(line_name(t, lines), t.total, pretty(t.total)) for t in lines]
+        rows.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { a.0.cmp(b.0) } }
+        return bars(rows)
+    }
+    if starts.len() == 1 {
+        return bars([(line_name(t, lines), t.values[0], pretty(t.values[0])) for t in lines])
+    }
+    let labels = [if every == "hour" || every == "minute" { "${day_name(t)}, ${show_time(t)[11..16]}" } else { day_name(t) } for t in starts]
+    let marks: Vec<(u64, str)> = []
+    for k in 0..labels.len() { if k == 0 || k + 1 == labels.len() || k == labels.len() / 2 { marks.push((k, labels[k].clone())) } }
+    if lines.len() == 1 && lines[0].part is .None { return line_chart(Series { unit: event_name(lines[0].label), labels, marks, values: lines[0].values.clone() }) }
+    let named: Vec<(str, Vec<f64>)> = [(line_name(t, lines), t.values.clone()) for t in lines]
+    many_lines(named, labels, marks)
 }
 
 priv fn line_name(t: Trend, all: Vec<Trend>) -> str {
@@ -263,4 +329,20 @@ pub fn bars(rows: Vec<(str, f64, str)>) -> str {
     for r in rows { out.push("<li><div class=\"row\" style=\"--w:${one_decimal(if max > 0.0 { std.f64.max(r.1, 0.0) / max * 100.0 } else { 0.0 })}%\"><span>${if r.0.len() == 0 { "(none)" } else { esc(r.0) }}</span><b>${r.2}</b></div></li>") }
     out.push("</ol>")
     out
+}
+
+test "saved trends name the breakdown and draw totals without points" {
+    let a = Trend { label: "order", part: .Some("first"), total: 3.0 }
+    let b = Trend { label: "order", part: .Some("second"), total: 2.0 }
+    let p = TrendPeriod { from: 0, to: DAY_MS, starts: [0, DAY_MS], lines: [a.clone(), b], more: false }
+    for show in ["ActionsDonut", "ActionsProportionBar", "BoldNumber"] {
+        let q = source_of("{\"trendsFilter\":{\"display\":\"$show\"}}")
+        let html = draw_trends(p, "day", q)
+        assert html.contains("first") && html.contains("second")
+        assert draw_trends(TrendPeriod { lines: [a.clone()], ..p.clone() }, "day", q).contains("first")
+    }
+    let one = TrendPeriod { starts: [0], lines: [Trend { values: [3.0], ..a.clone() }], ..p.clone() }
+    assert draw_trends(one, "month", Fields {}).contains("<b>3</b>")
+    let line = Trend { values: [1.0, 2.0], ..a }
+    assert draw_trends(TrendPeriod { lines: [line], ..p }, "day", Fields {}).contains("first")
 }

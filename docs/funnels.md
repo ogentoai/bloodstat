@@ -10,6 +10,8 @@ A step is an event, such as `order paid`, or a page, such as `/checkout`. People
 
 Below each tube stands how many people went on, and in how much time. Click on **stopped here** to see who didn't.
 
+Choose **Previous period** under **Compare**, then **Show**. Below the tubes, the table shows how many people reached each step and what share of the first step they represent in each period. A change from 40% to 50% is +10 percentage points. A dash means a period had no entrants. The tubes and **stopped here** links still describe the current period. The comparison is available for every range except **All**.
+
 ## Retention
 
 Who comes back, and after how long? Each row has the people who came for the first time in the same week. Each cell says which part of them came back. The redder, the more.

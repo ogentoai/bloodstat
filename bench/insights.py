@@ -9,7 +9,24 @@ for i in range(30000):
 # Some things happen in the same millisecond, in any order.
 for a in random.sample(ev, 3000): ev.append({**a, 'uuid': '01a1c93b-9888-731f-8b28-%012x' % len(ev), 'event': random.choice(['view', 'add', 'pay'])})
 random.shuffle(ev)
-open(D + '/e', 'w').write('\n'.join(map(json.dumps, ev))); subprocess.run([BIN, 'import', D + '/e', '--data', D + '/d'], env=env, capture_output=True)
+# Two three-day periods around leap day. Include the millisecond on either side of every boundary.
+orders = [
+    ('02-25T23:59:59.999', 'old'), ('02-26T00:00:00.000', 'old'), ('02-28T23:59:59.999', 'shop'),
+    ('02-29T00:00:00.000', 'shop'), ('02-29T00:00:00.001', 'shop'), ('03-02T23:59:59.999', 'shop'),
+    ('03-03T00:00:00.000', 'shop'),
+]
+fixture = [{'event': 'order', 'timestamp': '2024-' + t + 'Z', 'distinct_id': 'buyer', 'properties': {'store': store, 'amount': i}}
+           for i, (t, store) in enumerate(orders)]
+# Two funnels with a shared store, one store unique to each period and one
+# purchase across the boundary that must not complete the previous funnel.
+for date, other, buyers in [('2024-02-26', 'closed', 1), ('2024-02-29', 'new', 3)]:
+    for i in range(4):
+        for step, name in enumerate(['enter', 'buy'] if i < buyers else ['enter']):
+            fixture.append({'event': name, 'timestamp': f'{date}T00:0{step}:00.000Z', 'distinct_id': f'customer{i}',
+                            'properties': {'store': 'shop' if i < 2 else other}})
+for date, name in [('2024-02-28T23:59:59.999Z', 'enter'), ('2024-02-29T00:00:00.000Z', 'buy')]:
+    fixture.append({'event': name, 'timestamp': date, 'distinct_id': 'late', 'properties': {'store': 'closed'}})
+open(D + '/e', 'w').write('\n'.join(map(json.dumps, ev + fixture))); subprocess.run([BIN, 'import', D + '/e', '--data', D + '/d'], env=env, capture_output=True)
 p = subprocess.Popen([BIN, '--data', D + '/d', '--port', str(PORT)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(.8)
 def ask(q, more=False):
     c = http.client.HTTPConnection('127.0.0.1', PORT); t = time.time(); c.request('POST', '/api/projects/1/query/', json.dumps({'query': q}), {'Authorization': 'Bearer k'}); r = json.loads(c.getresponse().read())
@@ -76,7 +93,67 @@ for name, r, i, want in [('yesterday', {'date_from': '-1d', 'date_to': '-1d'}, '
     check(name, ask({'kind': 'TrendsQuery', 'dateRange': r, 'interval': i, 'series': [node('view')]})[0]['count'], want)
 for i in ('minute', 'hour', 'month'): check(f'one number, by {i}', ask({'kind': 'TrendsQuery', 'dateRange': {'date_from': (today - 2 * day).strftime('%Y-%m-%dT09:40:00Z')}, 'interval': i, 'series': [node('view')], 'trendsFilter': {'display': 'BoldNumber'}})[0]['aggregated_value'], at(today - 2 * day, now))
 r = ask({'kind': 'TrendsQuery', 'dateRange': {'date_from': '-14d'}, 'series': [node('view')], 'trendsFilter': {'smoothingIntervals': 3}}); raw = [many(d, 'view') for d in days]; check('smooth', r[0]['data'], [sum(raw[max(0, i - 2):i + 1]) // len(raw[max(0, i - 2):i + 1]) for i in range(15)])
+# A comparison should give both ordinary answers, each with its own dates, labels and top values.
+def compare(q, previous, **offset):
+    current, more = ask(q, True)
+    before, more_before = ask({**q, 'dateRange': previous}, True)
+    want = [{**row, 'compare': True, 'compare_label': label}
+            for label, rows in [('current', current), ('previous', before)] for row in rows]
+    got, has_more = ask({**q, 'compareFilter': {'compare': True, **offset}}, True)
+    check('compare ' + q.get('interval', 'day'), (got, has_more), (want, more or more_before))
+    return got
+
+orders_query = {'kind': 'TrendsQuery', 'series': [node('order')], 'dateRange': {'date_from': '2024-02-29', 'date_to': '2024-03-02'}}
+previous = {'date_from': '2024-02-26', 'date_to': '2024-02-28'}
+rows = compare(orders_query, previous)
+check('boundaries and gaps', [row['data'] for row in rows], [[2, 0, 1], [1, 0, 1]])
+saved = {'name': 'Orders', 'query': {'kind': 'InsightVizNode', 'source': {**orders_query, 'compareFilter': {'compare': True}}}}
+c = http.client.HTTPConnection('127.0.0.1', PORT)
+c.request('POST', '/api/projects/1/insights/', json.dumps(saved), {'Authorization': 'Bearer k'})
+check('saved comparison', json.loads(c.getresponse().read())['result'], rows)
+for off in (None, {}, {'compare': False}, {'compare': None}):
+    check('no comparison', ask({**orders_query, 'compareFilter': off}), ask(orders_query))
+for interval in ('week', 'month'):
+    compare({**orders_query, 'interval': interval}, previous)
+compare({**orders_query, 'series': [node('absent')]}, previous)
+compare({**orders_query, 'breakdownFilter': {'breakdown': 'store', 'breakdown_limit': 1, 'breakdown_hide_other_aggregation': True}}, previous)
+filtered = {**orders_query, 'properties': [{'key': 'store', 'value': 'shop'}],
+            'series': [node('order', properties=[{'key': 'amount', 'operator': 'gt', 'value': 3}]), node('order', math='dau')]}
+check('filters in both periods', [r['count'] for r in compare(filtered, previous)], [2, 2, 0, 1])
+for how in ({'formula': 'A + B'}, {'display': 'ActionsLineGraphCumulative'}, {'display': 'BoldNumber'}):
+    compare({**filtered, 'trendsFilter': how}, previous)
+for interval in ('minute', 'hour'):
+    exact = {**orders_query, 'interval': interval, 'dateRange': {'date_from': '2024-02-29T00:00:00.000Z', 'date_to': '2024-02-29T00:00:00.000Z', 'explicitDate': True}}
+    before = '2024-02-28T23:59:59.999Z'
+    check('one millisecond', [r['count'] for r in compare(exact, {'date_from': before, 'date_to': before, 'explicitDate': True})], [1, 1])
+compare({'kind': 'TrendsQuery', 'series': [node('view')], 'dateRange': {'date_from': '-7d'}}, {'date_from': '-15d', 'date_to': '-8d'})
+# compare_to moves the start and keeps the span, including across month ends and leap day.
+for offset, start, end in [('-3d', '2024-02-26', '2024-02-28'), ('-1w', '2024-02-22', '2024-02-24'),
+                           ('-1y', '2023-02-28', '2023-03-02'), ('-24h', '2024-02-28', '2024-03-01')]:
+    compare(filtered, {'date_from': start, 'date_to': end}, compare_to=offset)
+compare({**orders_query, 'dateRange': {'date_from': '2024-03-31', 'date_to': '2024-04-02'}},
+        orders_query['dateRange'], compare_to='-1m')
+compare({**orders_query, 'breakdownFilter': {'breakdown': 'store'}}, previous, compare_to='-3d')
 # funnels
+buy = {'kind': 'FunnelsQuery', 'series': [node('enter'), node('buy')], 'dateRange': orders_query['dateRange'],
+       'funnelsFilter': {'funnelWindowInterval': 30, 'funnelWindowIntervalUnit': 'minute'}}
+paired = {**buy, 'compareFilter': {'compare': True}}
+rows = ask(paired)
+check('ordinary funnel', ask({**buy, 'compareFilter': {'compare': False}}), ask(buy))
+check('paired steps', [{k: v for k, v in r.items() if k not in ('compare_label', 'conversion_rate', 'change_pp')} for r in rows],
+      ask(buy) + ask({**buy, 'dateRange': previous}))
+check('conversion from entry', [(r['compare_label'], r['count'], r['conversion_rate']) for r in rows],
+      [('current', 4, 100), ('current', 3, 75), ('previous', 5, 100), ('previous', 1, 20)])
+check('percentage points', [r['change_pp'] for r in rows[:2]], [0, 55])
+empty = ask({**paired, 'compareFilter': {'compare': True, 'compare_to': '-4w'}})
+check('no previous entrants', (empty[1]['change_pp'], empty[3]['conversion_rate'], empty[3]['count']), (None, None, 0))
+shop = ask({**paired, 'properties': [{'key': 'store', 'value': 'shop'}]})
+check('filtered conversion', shop[1]['change_pp'], 50)
+groups = ask({**paired, 'breakdownFilter': {'breakdown': 'store'}})
+names = [g[0]['breakdown_value'][0] for g in groups]
+check('paired by store', names, ['shop', 'new', 'closed'] * 2)
+check('absent groups', [(g[1]['count'], g[1].get('change_pp')) for g in groups],
+      [(2, 50), (1, None), (0, None), (1, None), (0, None), (0, None)])
 def furthest(events, steps, window):
     # What PostHog's funnel-udf/src/steps.rs does with steps in their order.
     ways = [None] * len(steps); best = []
@@ -140,7 +217,14 @@ for kind, since, look, adds in [('retention_first_time', None, 8, False), ('rete
 def refused(q):
     c = http.client.HTTPConnection('127.0.0.1', PORT); c.request('POST', '/api/projects/1/query/', json.dumps({'query': q}), {'Authorization': 'Bearer k'}); r = c.getresponse(); return r.status == 400 and bool(json.loads(r.read())['detail'])
 T_, F_, R_ = {'kind': 'TrendsQuery', 'series': [node('view')]}, {'kind': 'FunnelsQuery', 'series': [node('view'), node('pay')]}, {'kind': 'RetentionQuery', 'retentionFilter': {}}
-no = [{**T_, 'compareFilter': {'compare': True}}, {**T_, 'dateRange': {'daysOfWeek': [1, 2]}}, {**T_, 'dateRange': {'excludeIncompletePeriods': True}}, {**T_, 'aggregation_group_type_index': 0}, {**T_, 'trendsFilter': {'display': 'BoxPlot'}}, {**T_, 'trendsFilter': {'formulas': ['A +']}}, {**T_, 'trendsFilter': {'formula': 'C'}}, {**T_, 'trendsFliter': {}}, {**T_, 'conversionGoal': {'actionId': 1}}, {**T_, 'interval': 'fortnight'}, {**T_, 'series': [node('view', math='weekly_active')]}, {**T_, 'series': [node('view', math='avg', math_property='$session_duration')]}, {**T_, 'breakdownFilter': {'breakdown': 'amount', 'breakdown_histogram_bin_count': 5}}, {**T_, 'breakdownFilter': {'breakdown': 'x', 'breakdown_type': 'session'}},
+no = [*({**T_, 'compareFilter': x} for x in [[], {'compare': 'yes'}, {'comapre': True}, {'compare': True, 'compare_to': '-0d'}]),
+    *({**T_, 'compareFilter': {'compare': True, 'compare_to': offset}} for offset in [1, {}, '', '1w', '-1', '-2x', '-d', '--1d', '-100001d']),
+    {**T_, 'dateRange': {'date_from': '2024-02-29', 'date_to': '2024-02-27'}, 'compareFilter': {'compare': True, 'compare_to': '-1d'}},
+    {**paired, 'funnelsFilter': {'funnelVizType': 'flow'}}, {**paired, 'dateRange': {'date_from': 'all'}},
+    {**paired, 'breakdownFilter': {'breakdown': 'store', 'breakdown_limit': 1}}, {**paired, 'compareFilter': {'compare': 1}},
+    {**R_, 'compareFilter': {'compare': True}},
+    {**T_, 'dateRange': {'daysOfWeek': [1, 2]}}, {**T_, 'dateRange': {'excludeIncompletePeriods': True}}, {**T_, 'aggregation_group_type_index': 0}, {**T_, 'trendsFilter': {'display': 'BoxPlot'}}, {**T_, 'trendsFilter': {'formulas': ['A +']}}, {**T_, 'trendsFilter': {'formula': 'C'}}, {**T_, 'trendsFliter': {}}, {**T_, 'conversionGoal': {'actionId': 1}}, {**T_, 'interval': 'fortnight'}, {**T_, 'series': [node('view', math='weekly_active')]}, {**T_, 'series': [node('view', math='avg', math_property='$session_duration')]}, {**T_, 'breakdownFilter': {'breakdown': 'amount', 'breakdown_histogram_bin_count': 5}}, {**T_, 'breakdownFilter': {'breakdown': 'x', 'breakdown_type': 'session'}},
+    *({**T_, 'dateRange': {'date_from': d}, 'compareFilter': {'compare': True, 'compare_to': '-1w'}} for d in ['2024-02-31', ' 2024-02-31', '2024/02/31']),
     *({**F_, 'funnelsFilter': x} for x in [{'exclusions': [{'event': 'add', 'funnelFromStep': 0, 'funnelToStep': 1}]}, {'funnelVizType': 'time_to_convert'}, {'funnelVizType': 'trends'}, {'funnelOrderType': 'strict'}, {'funnelAggregateByHogQL': 'properties.$session_id'}, {'funnelWindow': 5}]), {**F_, 'breakdownFilter': {'breakdown': 'browser'}, 'funnelsFilter': {'breakdownAttributionType': 'step', 'breakdownAttributionValue': 1}}, {**F_, 'series': [node('view'), node('pay', optionalInFunnel=True)]}, {**F_, 'series': [node('view', math='first_time_for_user'), node('pay')]},
     *({**R_, 'retentionFilter': x} for x in [{'minimumOccurrences': 2}, {'timeWindowMode': '24_hour_windows'}, {'retentionCustomBrackets': [1, 3]}, {'aggregationType': 'sum', 'aggregationProperty': 'amount'}, {'targetEntity': {'id': 5, 'type': 'actions'}}, {'period': 'Fortnight'}, {'retentionType': 'retention_sometimes'}]), {**R_, 'breakdownFilter': {'breakdown': 'browser'}}]
 check('refused', [q for q in no if not refused(q)], [])

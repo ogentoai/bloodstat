@@ -13,7 +13,7 @@ priv fn body_of(r: http.Response) -> str {
 priv fn signed_in(key: str) -> str { "Cookie: other=1; $COOKIE${cookie_value(key)}\r\n" }
 
 /// All pages, with an event, an error and a recording in the store.
-const PAGES_ALL: [str; 27] = ["/", "/?range=24h&metric=views", "/?range=7d&f=%24pathname%3D%2F", "/?range=all", "/events", "/events?event=paid", "/events/new", "/people", "/people?find=ad%25a", "/person?id=ada", "/replays", "/errors", "/sql", "/setup", "/funnels", "/funnels?s=paid&s=%2F&range=all&by=%24browser", "/retention", "/retention?every=Month&first=paid", "/heatmaps", "/cohorts", "/cohort", "/feature-flags", "/flag", "/experiments", "/experiment", "/surveys", "/ai"]
+const PAGES_ALL: [str; 28] = ["/", "/?range=24h&metric=views", "/?range=7d&f=%24pathname%3D%2F", "/?range=all", "/events", "/events?event=paid", "/events/new", "/people", "/people?find=ad%25a", "/person?id=ada", "/replays", "/errors", "/sql", "/setup", "/trends", "/funnels", "/funnels?s=paid&s=%2F&range=all&by=%24browser", "/retention", "/retention?every=Month&first=paid", "/heatmaps", "/cohorts", "/cohort", "/feature-flags", "/flag", "/experiments", "/experiment", "/surveys", "/ai"]
 
 test "nothing but the front door is open without the key" {
     provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.tasks.PoolTasks, People.Memory, Store.Disk("/d", false), Desk.Disk("/d"), Replays.Disk("/d"), Heat.Disk("/d"), Maps.Disk("/d"), Crowd.Here, Front } {
@@ -67,6 +67,11 @@ test "every page shows, and what visitors type stays text" {
         let issue = ask("SELECT properties.$$issue FROM events WHERE event = '$$exception'", 1)?.rows[0][0].show()
         let pages = PAGES_ALL.to_vec()
         for p in ["/error?id=$issue", "/replay?id=s1", "/errors?show=solved", "/sql?q=${encode("SELECT event, properties.$$browser FROM events")}", "/sql?as=bars&q=${encode("SELECT event, count() FROM events GROUP BY 1")}", "/sql?q=${encode(evil)}", "/people?find=${encode(evil)}", "/?f=${encode("$$browser=$evil")}"] { pages.push(p.clone()) }
+        let empty = source_of("{\"kind\":\"FunnelsQuery\",\"series\":[{\"event\":\"absent\"},{\"event\":\"paid\"}],\"compareFilter\":{\"compare\":true},\"breakdownFilter\":{\"breakdown\":\"store\"}}")
+        assert run_insight(empty, 1) is .Ok(saved) && draw_insight(saved, empty).contains("Nobody started in either period")
+        let comparison = body_of(http.call(.Get, "/funnels?range=7d&s=%24pageview&s=paid&compare=previous", me))
+        assert comparison.contains("Conversion from the first step") && comparison.contains("Previous period") && comparison.contains("A dash means nobody started")
+        assert !body_of(http.call(.Get, "/funnels?range=all&s=paid&compare=previous", me)).contains("Previous period")
         for p in pages {
             let r = http.call(.Get, p, me)
             let html = body_of(r)

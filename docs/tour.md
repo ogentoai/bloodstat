@@ -20,6 +20,10 @@ See where people click, rest the mouse and stop scrolling, in blood on the page 
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="heatmaps-dark.png"><img src="heatmaps.png" alt="Clots of blood on the shop, where people clicked"></picture>
 
+## Trends
+
+Choose **Trends** to count an event or visits to a page such as `/pricing`. **From** and **Through** include both days. Leave **Compare from** empty to see the preceding period or choose an earlier start. For example, compare the week of a sale with the same weekdays four weeks earlier. Choose **Show**, then **Add to overview** to keep those dates.
+
 ## Funnels
 
 Every tube holds as much as there are people left. [More about funnels, retention and cohorts](funnels.md)

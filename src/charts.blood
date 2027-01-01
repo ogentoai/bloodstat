@@ -131,7 +131,7 @@ pub fn pool(s: Series) -> str {
     let top = s.top()
     let xs = s.places()
     let ys: Vec<f64> = [236.0 - v / top * 212.0 for v in s.values]
-    let out = "<figure class=\"pool\" style=\"margin-block:0\" data-chart=\"${s.json()}\" role=\"img\" aria-label=\"${esc(s.unit)} over time, at most ${pretty(top)}\"><svg viewBox=\"0 0 1000 264\" preserveAspectRatio=\"none\">"
+    let out = "<figure class=\"pool\" style=\"margin-block:0\" data-chart=\"${s.json()}\" role=\"img\" aria-label=\"${esc(s.unit)} over time${if s.before.len() > 0 { ", current period and dashed previous period" } else { "" }}, at most ${pretty(top)}\"><svg viewBox=\"0 0 1000 264\" preserveAspectRatio=\"none\">"
     out.push("<path class=\"rule\" d=\"M0 24H1000\"/>")
     if n > 1 {
         let closed = if s.open_end { n - 1 } else { n }

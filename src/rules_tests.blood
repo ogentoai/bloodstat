@@ -246,7 +246,7 @@ test "a new server says how to start, and what can't be saved says why" {
         std.sys.Clock.Test.advance(std.time.nanos(1_798_711_200_000_000_000))
         let s = Desk.read()
         for p in ["/", "/heatmaps", "/heatmaps?range=30d"] { assert body_of(http.call(.Get, p, signed_in(s.key))).contains("href=\"/setup\"") }
-        for (query, why) in [("{\"kind\":\"PathsQuery\"}", "I can't draw a PathsQuery"), ("{\"kind\":\"InsightVizNode\",\"source\":{\"kind\":\"LifecycleQuery\"}}", "I can't draw a LifecycleQuery"), ("{}", "An insight needs a query"), ("{\"kind\":\"TrendsQuery\",\"series\":[{\"event\":\"a\"}],\"compareFilter\":{\"compare\":true}}", "I can't compare")] {
+        for (query, why) in [("{\"kind\":\"PathsQuery\"}", "I can't draw a PathsQuery"), ("{\"kind\":\"InsightVizNode\",\"source\":{\"kind\":\"LifecycleQuery\"}}", "I can't draw a LifecycleQuery"), ("{}", "An insight needs a query"), ("{\"kind\":\"TrendsQuery\",\"series\":[{\"event\":\"a\"}],\"compareFilter\":{\"compare\":true,\"compare_to\":\"-1y\"}}", "Leave out compare_to")] {
             let r = http.call(.Post, "/api/projects/1/insights/", "Authorization: Bearer ${s.key}\r\n", "{\"name\":\"x\",\"query\":$query}")
             assert r.status == 400 && body_of(r).contains(why)
         }

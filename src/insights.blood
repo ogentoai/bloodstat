@@ -34,9 +34,19 @@ pub struct Funnel { pub part: Option<str> = .None, pub steps: Vec<Step> = [] }
 /// People who came in one period, and how many of them came back in each one after it.
 pub struct Kept { pub start: i64, pub people: Vec<u64> = [] }
 
+/// One period of a trend. The limits and the start of every point are in local time.
+pub struct TrendPeriod {
+    pub from: i64
+    pub to: i64
+    pub starts: Vec<i64>
+    pub lines: Vec<Trend>
+    /// There were more values than lines.
+    pub more: bool
+}
+
 pub enum Insight {
-    /// The start of every point in local time, how long a point is, and the lines. `more`: there were more values than lines.
-    Trends { starts: Vec<i64>, every: str, lines: Vec<Trend>, more: bool }
+    /// The time asked for, then the time before it if asked to compare.
+    Trends { every: str, periods: Vec<TrendPeriod> }
     Funnels(Vec<Funnel>)
     /// A row for every period. What is still to come in one is 0.
     Retention { every: str, rows: Vec<Kept> }
@@ -84,10 +94,11 @@ priv fn ask_all(sql: str, most: u64, now: i64) -> Answer needs { Store, People, 
 // What a question may ask
 
 /// What PostHog's questions can have in them. Anything else is a typing mistake, and leaving it out would answer another question.
-const KNOWN: [(str, str); 8] = [
+const KNOWN: [(str, str); 9] = [
     ("TrendsQuery", "kind series dateRange interval properties breakdownFilter compareFilter trendsFilter filterTestAccounts samplingFactor aggregation_group_type_index conversionGoal calendarHeatmapFilter dataColorTheme marketingAnalyticsCostFallback modifiers response tags version bloodstat_page"),
     ("FunnelsQuery", "kind series dateRange interval properties breakdownFilter compareFilter funnelsFilter filterTestAccounts samplingFactor aggregation_group_type_index dataColorTheme modifiers response tags version bloodstat_page"),
     ("RetentionQuery", "kind dateRange properties breakdownFilter retentionFilter filterTestAccounts samplingFactor aggregation_group_type_index dataColorTheme modifiers response tags version bloodstat_page"),
+    ("compareFilter", "compare compare_to"),
     ("dateRange", "date_from date_to daysOfWeek excludeIncompletePeriods explicitDate"),
     ("breakdownFilter", "breakdown breakdown_type breakdown_limit breakdowns breakdown_group_type_index breakdown_hide_other_aggregation breakdown_histogram_bin_count breakdown_normalize_url breakdown_path_cleaning"),
     ("trendsFilter", "display formula formulas formulaNodes smoothingIntervals breakdown_histogram_bin_count aggregationAxisFormat aggregationAxisPostfix aggregationAxisPrefix annotationsScope annotationsStyle chartStyle confidenceLevel decimalPlaces detailedResultsAggregationType excludeBoxPlotOutliers goalLines hiddenLegendIndexes hideWeekends legendPosition metricChangeDecreaseColor metricChangeIncreaseColor metricColorByDirection metricLineDecreaseColor metricLineIncreaseColor metricShowChange metricSummary minDecimalPlaces movingAverageIntervals resultCustomizationBy resultCustomizations showAlertThresholdLines showAnnotations showConfidenceIntervals showLabelsOnSeries showLegend showMovingAverage showMultipleYAxes showPercentStackView showTrendLines showValuesOnSeries stackBreakdownValues xAxisLabel yAxisLabel yAxisMax yAxisMin yAxisScaleType yAxisStartAtZero"),
@@ -148,7 +159,15 @@ priv fn range_of(q: Fields, now: i64, days: i64, every: str, wide: bool) -> Rang
     if !r.yes("explicitDate") {
         if !short { to = at_of(start_of(to, "day")) + DAY_MS - 1 } else if how != "exact" { to = next_start(at_of(start_of(to, every)), every) - 1 }
     }
-    Range { from: zone.utc(from), to: std.num.max(zone.utc(to), zone.utc(from)), zone, now }
+    let first = zone.utc(from)
+    let last = zone.utc(to)
+    // An explicit offset identifies which occurrence of a repeated hour to use.
+    if wide && r.yes("explicitDate") {
+        if read_date(std.bytes.of_str(t.trim())) is .Some((ms, true)) { first = ms }
+        if read_date(std.bytes.of_str(r.text("date_to").trim())) is .Some((ms, true)) { last = ms }
+        if r.text("date_to").len() == 0 { last = now }
+    }
+    Range { from: first, to: std.num.max(last, first), zone, now }
 }
 
 /// A moment in local time, from `-7d`, `-24h`, `dStart`, `-1mStart`, `mEnd`, `yStart`, `2026-12-31` or a full time. It says also how
@@ -408,7 +427,9 @@ const POINTS: [str; 7] = ["", "ActionsLineGraph", "ActionsLineGraphCumulative", 
 priv fn trends(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { AskError } {
     let _ = part_of_it(q, "TrendsQuery")?
     turn_down(q, [("aggregation_group_type_index", COUNTS_PEOPLE), ("conversionGoal", "I can't compare with a conversion goal.")])?
-    turn_down(Fields.read(q.raw("compareFilter")) ?? Fields {}, [("compare", "I can't compare with the time before. Ask for that with a question of its own.")])?
+    let compare = part_of_it(q, "compareFilter")?
+    if !is_a(compare, "compare", "yes or no") { fail wrong("compare has to be true or false.") }
+    if compare.yes("compare") && !is_one_of(["", "null"], compare.raw("compare_to")) { fail wrong("I can only compare with the time just before. Leave out compare_to.") }
     let how = part_of_it(q, "trendsFilter")?
     let show = how.text("display")
     if !is_one_of(WHOLE, show) && !is_one_of(POINTS, show) { fail wrong("I can't make a $show.") }
@@ -417,9 +438,55 @@ priv fn trends(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.
     let every = if q.text("interval").len() > 0 && !whole { q.text("interval") } else { "day" }
     let (unit, f): (str, str) = match every { "minute" => ("minute", "toStartOfMinute"), "hour" => ("hour", "toStartOfHour"), "day" => ("day", "toStartOfDay"), "week" => ("week from sunday", "toStartOfWeek"), "month" => ("month", "toStartOfMonth"), _ => fail wrong("I don't know the interval $every.") }
     let r = range_of(q, now, 7, every, true)?
+    let periods: Vec<TrendPeriod> = []
+    periods.push(trend_period(q, how, r, unit, f, whole)?)
+    if compare.yes("compare") {
+        let dates = Fields.read(q.raw("dateRange")) ?? Fields {}
+        periods.push(trend_period(q, how, previous_period(r, dates)?, unit, f, whole)?)
+    }
+    .Trends { every, periods }
+}
+
+/// Count both ends of a range, down to the millisecond. Subtract on the local clock so that a day
+/// still starts at midnight when the clocks change. This week, month, quarter and year have a
+/// calendar predecessor of their own, even while the current one is still going on.
+priv fn previous_period(r: Range, dates: Fields) -> Range fails { AskError } {
+    if dates.yes("explicitDate") && read_date(std.bytes.of_str(dates.text("date_from").trim())) is .Some((_, true)) {
+        return Range { from: r.from - (r.to - r.from + 1), to: r.from - 1, ..r.clone() }
+    }
+    let from = r.zone.local(r.from)
+    let before = from - (r.zone.local(r.to) - from + 1)
+    if dates.text("date_to").len() == 0 {
+        before = match dates.text("date_from") {
+            "wStart" => from - 7 * DAY_MS
+            "mStart" => move_months(from, -1)
+            "qStart" => move_months(from, -3)
+            "yStart" => move_months(from, -12)
+            _ => before
+        }
+    }
+    let start = r.zone.utc(before)
+    if start >= r.from { fail wrong("The time before falls in a gap in the local clock.") }
+    Range { from: start, to: r.from - 1, ..r.clone() }
+}
+
+priv fn trend_period(q: Fields, how: Fields, r: Range, unit: str, f: str, whole: bool) -> TrendPeriod needs { Store, People, Desk, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { AskError } {
+    let show = how.text("display")
+    let now = r.now
+    let from = r.zone.local(r.from)
+    let to = r.zone.local(r.to)
+    // The local minimum or maximum can fall inside an explicit range that crosses a clock change.
+    if unit == "minute" || unit == "hour" {
+        for (t, _) in r.zone.steps {
+            if t > r.from && t <= r.to {
+                from = std.num.min(from, r.zone.local(t))
+                to = std.num.max(to, r.zone.local(t - 1))
+            }
+        }
+    }
     let starts: Vec<i64> = []
-    let at = at_of(start_of(r.zone.local(r.from), unit))
-    while at <= r.zone.local(r.to) {
+    let at = at_of(start_of(from, unit))
+    while at <= to {
         starts.push(at)
         if starts.len() > 5000 { fail wrong("That are more than 5,000 points. Choose a longer interval.") }
         at = next_start(at, unit)
@@ -443,7 +510,7 @@ priv fn trends(q: Fields, now: i64) -> Insight needs { Store, People, Desk, std.
         for i in 0..formulas.len() { lines.append_cloned(formula_lines(formulas[i], i, all, whole)?) }
     } else { for x in all { lines.append_cloned(x) } }
     if (Fields.read(q.raw("breakdownFilter")) ?? Fields {}).yes("breakdown_hide_other_aggregation") { lines.retain({ x => x.part != .Some(REST) }) }
-    .Trends { starts, every, lines, more }
+    TrendPeriod { from, to, starts, lines, more }
 }
 
 /// Every point becomes the average of the last few, without what is behind the comma, as PostHog does it.
@@ -828,25 +895,26 @@ priv fn local_moment(at: i64, zone: Zone) -> str {
     "${show_time(at)[0..10]}T${show_time(at)[11..19]}${if ahead == 0 { "Z" } else { "${if ahead < 0 { "-" } else { "+" }}${two(far / 60)}:${two(far % 60)}" }}"
 }
 
-pub fn has_more(i: Insight) -> bool { i is .Trends { more, .. } && more }
+pub fn has_more(i: Insight) -> bool { i is .Trends { periods, .. } && periods.any({ p => p.more }) }
 
-pub fn insight_results(i: Insight, q: Fields, now: i64) -> str needs { Store, std.sys.Clock } {
+pub fn insight_results(i: Insight, q: Fields, now: i64) -> str needs { std.sys.Clock } {
     let out: Vec<str> = []
     match i {
-        .Trends { starts, every, lines, .. } => {
-            let zone = Zone.of(std.num.min(Store.totals().first, now) - 400 * DAY_MS, now + 400 * DAY_MS)
-            let r: Result<Range, AskError> = try range_of(q, now, 7, every, true)
-            let (from, to): (i64, i64) = match r { .Ok(x) => (zone.local(x.from), zone.local(x.to)), .Err(_) => (0, now) }
-            let days = std.text.join([js(point_names(t, every, from, to).0) for t in starts], ",")
-            let labels = std.text.join([js(point_names(t, every, from, to).1) for t in starts], ",")
+        .Trends { every, periods } => {
             let show = (Fields.read(q.raw("trendsFilter")) ?? Fields {}).text("display")
             let whole = is_one_of(WHOLE, show)
             let many = list_of(q.raw("series")).len() > 1
-            for t in lines {
-                let named = if t.part is .Some(p) && t.count is .None { if many { "${t.event} - ${part_named(p)}" } else { part_named(p) } } else { t.event.clone() }
-                let count = if t.count is .Some(x) { x } else if show == "Metric" { t.total } else if show == "ActionsLineGraphCumulative" { if t.values.len() > 0 { t.values[t.values.len() - 1] } else { 0.0 } } else { sum_up(t.values) }
-                let head = "\"action\":{\"id\":${js(t.event)},\"type\":\"events\",\"order\":${t.order},\"name\":${js(t.event)},\"custom_name\":${or_null(t.custom)}},\"label\":${js(named)}${if t.part is .Some(p) { ",\"breakdown_value\":${js(part_named(p))}" } else { "" }},\"order\":${t.order},\"custom_name\":${or_null(t.custom)}"
-                out.push(if whole { "{$head,\"aggregated_value\":${show_num(t.total)},\"count\":0,\"data\":[],\"days\":[$days],\"labels\":[]}" } else { "{$head,\"count\":${show_num(count)},\"data\":[${std.text.join([show_num(v) for v in t.values], ",")}],\"labels\":[$labels],\"days\":[$days]}" })
+            for k in 0..periods.len() {
+                let p = periods[k]
+                let compare = if periods.len() == 1 { "" } else { ",\"compare\":true,\"compare_label\":\"${if k == 0 { "current" } else { "previous" }}\"" }
+                let days = std.text.join([js(point_names(t, every, p.from, p.to).0) for t in p.starts], ",")
+                let labels = std.text.join([js(point_names(t, every, p.from, p.to).1) for t in p.starts], ",")
+                for t in p.lines {
+                    let named = if t.part is .Some(p) && t.count is .None { if many { "${t.event} - ${part_named(p)}" } else { part_named(p) } } else { t.event.clone() }
+                    let count = if t.count is .Some(x) { x } else if show == "Metric" { t.total } else if show == "ActionsLineGraphCumulative" { if t.values.len() > 0 { t.values[t.values.len() - 1] } else { 0.0 } } else { sum_up(t.values) }
+                    let head = "\"action\":{\"id\":${js(t.event)},\"type\":\"events\",\"order\":${t.order},\"name\":${js(t.event)},\"custom_name\":${or_null(t.custom)}},\"label\":${js(named)}${if t.part is .Some(p) { ",\"breakdown_value\":${js(part_named(p))}" } else { "" }},\"order\":${t.order},\"custom_name\":${or_null(t.custom)}$compare"
+                    out.push(if whole { "{$head,\"aggregated_value\":${show_num(t.total)},\"count\":0,\"data\":[],\"days\":[$days],\"labels\":[]}" } else { "{$head,\"count\":${show_num(count)},\"data\":[${std.text.join([show_num(v) for v in t.values], ",")}],\"labels\":[$labels],\"days\":[$days]}" })
+                }
             }
         }
         .Funnels(all) => {
@@ -878,4 +946,27 @@ test "formulas" {
         let r = try work_out_formula(bad, [6.0, 4.0])
         assert r is .Err(_)
     }
+}
+
+test "the period before ends just before this one on the local clock" {
+    let hour: i64 = 3_600_000
+    // A day with 23 or 25 hours still compares with one local day.
+    for change in [hour, -hour] {
+        let zone = Zone { steps: [(std.i64.MIN, 0), (2 * hour, change)] }
+        let today = Range { from: 0, to: DAY_MS - change - 1, now: 0, zone }
+        let last = previous_period(today, Fields {})?
+        assert last.from == -DAY_MS && last.to == -1
+        let next = Range { from: today.to + 1, to: today.to + DAY_MS, ..today }
+        let before = previous_period(next, Fields {})?
+        assert before.from == 0 && before.to == next.from - 1
+    }
+    let repeated = Range { from: 2 * hour, to: 3 * hour - 1, now: 3 * hour, zone: Zone { steps: [(std.i64.MIN, 0), (2 * hour, -hour)] } }
+    let dates = source_of("{\"explicitDate\":true,\"date_from\":\"1970-01-01T02:00:00Z\"}")
+    let earlier = previous_period(repeated, dates)?
+    assert earlier.from == hour && earlier.to == 2 * hour - 1
+    let march = days_from_civil(2024, 3, 1) * DAY_MS
+    let partial = Range { from: march, to: march + 4 * DAY_MS - 1, now: march, zone: Zone {} }
+    let february = previous_period(partial, Fields.read("{\"date_from\":\"mStart\"}") ?? Fields {})?
+    assert february.from == march - 29 * DAY_MS && february.to == march - 1
+    assert previous_period(partial, Fields {})?.from == march - 4 * DAY_MS
 }

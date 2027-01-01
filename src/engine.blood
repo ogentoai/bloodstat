@@ -606,6 +606,24 @@ priv fn Plan.leaf_of_code(p: Plan, part: Part, column: u64, code: u64, e: Expr) 
     }
 }
 
+/// The next local boundary at the current offset, or a clock change if it comes sooner.
+/// Converting the next local time back to UTC can skip a repeated hour.
+priv fn Zone.next_boundary(z: Zone, utc: i64, local: i64, step: i64) -> i64 {
+    let end = utc + ((floor_div(local, step) + 1) * step - local)
+    if z.steps.len() > 1 {
+        for (t, _) in z.steps { if t > utc { return std.num.min(t, end) } }
+    }
+    end
+}
+
+test "a repeated hour starts another run of minutes" {
+    let hour: i64 = 3_600_000
+    let zone = Zone { steps: [(std.i64.MIN, 2 * hour), (hour, hour)] }
+    for (t, end) in [(hour - 30000, hour), (hour + 30000, hour + 60000)] {
+        assert zone.next_boundary(t, zone.local(t), 60000) == end
+    }
+}
+
 priv fn Plan.lane(p: Plan, part: Part, e: Expr, sel: [u16]) -> Lane {
     let u = p.uses(e)
     let w = p.world
@@ -633,7 +651,7 @@ priv fn Plan.lane(p: Plan, part: Part, e: Expr, sel: [u16]) -> Lane {
         let end = sel[sel.len() - 1].to_u64() + 1
         while at < end {
             let local = w.zone.local(part.time(at))
-            let next = part.row_at(w.zone.utc((floor_div(local, u.step) + 1) * u.step))
+            let next = part.row_at(w.zone.next_boundary(part.time(at), local, u.step))
             let to = std.num.min(std.num.max(next, at + 1), end)
             let slot = lane.values.len()
             for r in at..to { lane.slots[r] = slot.to_u16() }

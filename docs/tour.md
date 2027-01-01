@@ -8,6 +8,12 @@ Visitors, page views, visits, how long they stay, and where they come from. Clic
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="overview-dark.png"><img src="overview.png" alt="The overview, with visitors per day as a pool of blood"></picture>
 
+The overview compares each figure with the preceding set of chart intervals, including a full interval for the one still in progress. The dates use the server's clock. Choose **Hide comparison** or **Compare with previous period** to switch it off or on. Your choice follows the metric, time range and filters. **All** has no previous period.
+
+The red area is the current period. The dashed line shows the previous period on the same scale. Point at the chart or focus it and use the left and right arrow keys to see both dates and counts. Empty intervals stay at zero. Press Escape to dismiss the tooltip.
+
+A change from zero has no percentage. The share of visits that leave at once changes in percentage points, so a fall from 30% to 20% is a drop of 10 points.
+
 ## Replays
 
 Watch a visit, and jump to the click or the error. What the page wrote to its console stands in between. What people type is hidden, unless you change that in the SDK.

@@ -304,11 +304,15 @@ priv fn overview(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys
     let f = filters_of(ask)
     let metric = ask.get("metric")
     if !HOW_TO_COUNT.any({ m => m.0 == metric }) { metric = "visitors" }
-    let keep = "range=${s.name}${f.query()}"
-    let where_now = "timestamp >= ${time_of(s.from)}${f.sql()}"
-    let long = s.now - s.from
-    let where_before = "timestamp >= ${time_of(s.from - long)} AND timestamp < ${time_of(s.from)}${f.sql()}"
-    let has_before = s.name != "all"
+    let off = ask.get("compare") == "off"
+    let mode = if off { "&compare=off" } else { "" }
+    let keep = "range=${s.name}${f.query()}$mode"
+    let where_now = "timestamp >= ${time_of(s.from)} AND timestamp <= '${iso(s.now)}'${f.sql()}"
+    // Match whole buckets in local time, including the counterpart of the one still in progress.
+    let back = s.points.to_i64() * s.step
+    let start = s.start() - back
+    let where_before = "timestamp >= ${time_of(s.zone.utc(start))} AND timestamp < ${time_of(s.from)}${f.sql()}"
+    let has_before = s.name != "all" && !off
 
     // The numbers
     let counts = "${HOW_TO_COUNT[0].2}, ${HOW_TO_COUNT[1].2}, ${HOW_TO_COUNT[2].2}"
@@ -316,13 +320,36 @@ priv fn overview(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys
     let before = if has_before { table("SELECT $counts FROM events WHERE $where_before", ask.now) } else { Answer {} }
     let v = visit_stats("WHERE $where_now", ask.now)
     let v_before = if has_before { visit_stats("WHERE $where_before", ask.now) } else { VisitStats {} }
-    let out = "<div class=\"top\"><div class=\"chips\">${chips(f, "range=${s.name}&metric=$metric")}${right_now(ask)}</div>${ranges(s, "metric=$metric${f.query()}")}</div><div class=\"figures\">"
+    let out = "<div class=\"top\"><div class=\"chips\">${chips(f, "range=${s.name}&metric=$metric$mode")}${right_now(ask)}</div>${ranges(s, "metric=$metric${f.query()}$mode")}</div>"
+    if s.name != "all" {
+        let target = "/?range=${s.name}&metric=$metric${f.query()}${if off { "" } else { "&compare=off" }}"
+        out.push("<div class=\"line\" style=\"margin-bottom:20px\"><a class=\"button quiet\" href=\"$target\">${if off { "Compare with previous period" } else { "Hide comparison" }}</a>")
+        if has_before {
+            let n: u64 = if s.step < DAY_MS { 16 } else { 10 }
+            out.push("<span>Current <b>${show_time(s.zone.local(s.from))[0..n]} to now</b></span><span class=\"soft\">Previous <b>${show_time(s.zone.local(s.zone.utc(start)))[0..n]} to ${show_time(s.zone.local(s.from - 1))[0..n]}</b></span>")
+        }
+        out.push("</div>")
+    }
+    out.push("<div class=\"figures\">")
     for i in 0..3u64 {
         let (id, name, _) = HOW_TO_COUNT[i]
-        out.push("<a class=\"figure\" href=\"/?metric=$id&$keep\"${if id == metric { " aria-current=\"true\"" } else { "" }}><b>${short(count_in(now, 0, i))}</b><span>$name${change(count_in(now, 0, i), count_in(before, 0, i), true)}</span></a>")
+        let value = count_in(now, 0, i)
+        let diff = if has_before { change(value, count_in(before, 0, i), "count") } else { "" }
+        out.push("<a class=\"figure\" href=\"/?metric=$id&$keep\"${if id == metric { " aria-current=\"true\"" } else { "" }}><b>${short(value)}</b><span>$name</span>$diff</a>")
     }
-    out.push("<div class=\"figure\"><b>${length(v.average())}</b><span>per visit${change(v.average(), v_before.average(), true)}</span></div>")
-    out.push("<div class=\"figure\"><b>${pretty((v.bounce() * 100.0).round())}%</b><span>left at once${change(v.bounce(), v_before.bounce(), false)}</span></div></div>")
+    let duration = ""
+    let bounce = ""
+    if has_before {
+        if v.visits > 0 && v_before.visits > 0 {
+            duration = change(v.average(), v_before.average(), "duration")
+            bounce = change(v.bounce() * 100.0, v_before.bounce() * 100.0, "rate")
+        } else {
+            duration = if v_before.visits == 0 { "<span>No previous visits</span>" } else { "<span>Previous ${length(v_before.average())}</span>" }
+            bounce = if v_before.visits == 0 { "<span>No previous visits</span>" } else { "<span>Previous ${one_decimal(v_before.bounce() * 100.0)}%</span>" }
+        }
+    }
+    out.push("<div class=\"figure\"><b>${if v.visits == 0 { "–" } else { length(v.average()) }}</b><span>per visit</span>$duration</div>")
+    out.push("<div class=\"figure\"><b>${if v.visits == 0 { "–" } else { "${one_decimal(v.bounce() * 100.0)}%" }}</b><span>left at once</span>$bounce</div></div>")
 
     // The pool
     let how = ""
@@ -332,8 +359,11 @@ priv fn overview(ask: Ask) -> http.Response needs { Store, People, Desk, std.sys
         unit = name.clone()
     } }
     let line = Series { unit, open_end: true, values: buckets(s, how, where_now, 0, ask.now) }
-    if has_before { line.before = buckets(s, how, where_before, long, ask.now) }
     name_points(mut line, s)
+    if has_before {
+        line.before = buckets(s, how, where_before, back, ask.now)
+        compare_labels(mut line, s.start(), start, s.step)
+    }
     out.push(pool(line))
 
     // The lists
@@ -405,13 +435,30 @@ priv fn ranges(s: Span, rest: str) -> str {
     out
 }
 
-/// The change compared to the period before. `more_is_good` decides the colour.
-priv fn change(now: f64, before: f64, more_is_good: bool) -> str {
-    if before <= 0.0 || now <= 0.0 { return "" }
-    let p = ((now / before - 1.0) * 100.0).round()
-    if p == 0.0 || p > 999.0 { return "" }
-    let up = p > 0.0
-    "<i class=\"${if up == more_is_good { "up" } else { "down" }}\">${if up { "+" } else { "" }}${show_num(p)}%</i>"
+/// Counts and durations change by a percentage. A rate changes by percentage points.
+priv fn change(now: f64, before: f64, kind: str) -> str {
+    let diff = now - before
+    let sign = if diff > 0.0 { "+" } else if diff < 0.0 { "-" } else { "" }
+    let was = match kind { "duration" => length(before), "rate" => "${one_decimal(before)}%", _ => pretty(before) }
+    let amount = match kind { "duration" => if diff.abs() < 0.5 { "&lt;1 s" } else { length(diff.abs()) }, "rate" => "${if diff.abs() < 0.05 { "&lt;0.1" } else { one_decimal(diff.abs()) }} percentage points", _ => pretty(diff.abs()) }
+    let relative = ""
+    if kind != "rate" && before > 0.0 && diff != 0.0 {
+        let percent = diff.abs() * 100.0 / before
+        relative = " ($sign${if percent < 0.05 { "&lt;0.1" } else { one_decimal(percent) }}%)"
+    }
+    let color = if diff == 0.0 { "" } else if (diff > 0.0) == (kind != "rate") { "up" } else { "down" }
+    let delta = if diff == 0.0 { "No change" } else { "$sign$amount$relative" }
+    "<span>Previous $was</span><span><i class=\"$color\" style=\"margin:0\">$delta</i></span>"
+}
+
+test "overview changes include zeroes and distinguish rates from counts" {
+    assert change(10001.0, 10000.0, "count").contains("&lt;0.1%")
+    assert change(12.0, 8.0, "count").contains("+4 (+50%)")
+    assert change(0.0, 8.0, "count").contains("-8 (-100%)")
+    assert !change(8.0, 0.0, "count").contains("%")
+    assert change(0.0, 0.0, "count").contains("No change")
+    assert change(90.0, 60.0, "duration").contains("+30 s (+50%)")
+    assert change(12.5, 25.0, "rate").contains("-12.5 percentage points")
 }
 
 /// One number for every step of the span. `back` moves an earlier period on top of this one.
@@ -428,6 +475,29 @@ priv fn buckets(s: Span, how: str, filter: str, back: i64, now: i64) -> Vec<f64>
         if i >= 0 && i < s.points.to_i64() { out[i.to_u64()] += row[1].num() ?? 0.0 }
     }
     out
+}
+
+/// Keep the two dates of each point, including the year when the ranges cross New Year.
+priv fn compare_labels(mut line: Series, current: i64, previous: i64, step: i64) {
+    let n: u64 = if step < DAY_MS { 16 } else { 10 }
+    for i in 0..line.labels.len() {
+        let offset = i.to_i64() * step
+        line.labels[i] = show_time(current + offset)[0..n].clone()
+        line.before_labels.push(show_time(previous + offset)[0..n].clone())
+    }
+}
+
+test "the overview keeps the date of each point, also at zero" {
+    let line = Series { labels: ["", "", ""], values: [0.0, 3.0, 2.0], before: [1.0, 0.0, 5.0] }
+    let start = days_from_civil(2027, 1, 1) * DAY_MS
+    compare_labels(mut line, start, start - 3 * DAY_MS, DAY_MS)
+    assert line.labels == ["2027-01-01", "2027-01-02", "2027-01-03"]
+    assert line.before_labels == ["2026-12-29", "2026-12-30", "2026-12-31"]
+    let chart = pool(line)
+    assert chart.contains("beforeLabels") && chart.contains("2026-12-30") && chart.contains("dashed")
+    let hours = Series { labels: ["", ""] }
+    compare_labels(mut hours, start, start - 2 * HOUR_MS, HOUR_MS)
+    assert hours.before_labels[1] == "2026-12-31 23:00" && hours.labels[1] == "2027-01-01 01:00"
 }
 
 /// Names the points of a chart, and picks the few that fit below it.

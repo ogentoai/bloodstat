@@ -1,5 +1,6 @@
 // The pages work without this. It adds tooltips to charts, live events, and shortcuts.
 const $ = (s, el = document) => el.querySelector(s), all = (s, el = document) => [...el.querySelectorAll(s)];
+const integer = new Intl.NumberFormat('en');
 const number = new Intl.NumberFormat('en', { maximumSignificantDigits: 6 });
 
 // On a phone the menu is a strip. Show the part with this page.
@@ -11,12 +12,23 @@ for (const el of all('[data-chart]')) {
   if (!n) continue;
   const cross = document.createElement('div'), tip = document.createElement('div');
   cross.className = 'cross'; tip.className = 'tip';
+  const status = d.beforeLabels ? document.createElement('span') : null;
   const place = i => {
     const box = el.getBoundingClientRect(), x = n > 1 ? i / (n - 1) * box.width : box.width / 2;
     cross.style.left = x - 1 + 'px';
     tip.replaceChildren();
     const when = document.createElement('div'); when.textContent = d.labels[i];
-    if (d.lines) {
+    if (d.beforeLabels?.[i] != null) {
+      const description = [];
+      for (const [period, date, value] of [['Current', d.labels[i], d.values[i]], ['Previous', d.beforeLabels[i], d.before[i]]]) {
+        const row = document.createElement('div'), count = document.createElement('b');
+        count.textContent = integer.format(value) + ' ' + d.unit;
+        row.append(period + ' · ' + date, document.createElement('br'), count);
+        tip.append(row);
+        description.push(period + ', ' + date + ', ' + count.textContent);
+      }
+      status.textContent = description.join('. ');
+    } else if (d.lines) {
       tip.append(when);
       for (const [k, l] of d.lines.entries()) { const row = document.createElement('div'); row.className = 'c c' + k; row.append(document.createElement('i'), `${number.format(l.values[i])} ${l.name}`); tip.append(row, document.createElement('br')); }
       tip.lastChild.remove();
@@ -24,14 +36,21 @@ for (const el of all('[data-chart]')) {
       const value = document.createElement('b'); value.textContent = (d.money ? '$' : '') + number.format(d.values[i]) + (d.unit ? ' ' + d.unit : '');
       tip.append(value, when);
     }
-    if (d.before?.[i] != null) { const b = document.createElement('div'); b.textContent = number.format(d.before[i]) + ' in the period before'; tip.append(b); }
+    if (!d.beforeLabels && d.before?.[i] != null) { const b = document.createElement('div'); b.textContent = number.format(d.before[i]) + ' in the period before'; tip.append(b); }
     el.append(cross, tip);
     tip.style.top = '14px';
     tip.style.left = Math.min(Math.max(8, x + 14 + tip.offsetWidth > box.width ? x - 14 - tip.offsetWidth : x + 14), box.width - tip.offsetWidth - 8) + 'px';
   };
-  const off = () => { cross.remove(); tip.remove(); };
+  const off = () => { cross.remove(); tip.remove(); if (status) status.textContent = ''; };
   let at = n - 1;
   el.tabIndex = 0;
+  if (status) {
+    status.className = 'chart-status';
+    status.setAttribute('role', 'status');
+    el.after(status);
+    el.addEventListener('focus', () => place(at));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && tip.isConnected) off(); });
+  }
   el.addEventListener('pointermove', e => { const box = el.getBoundingClientRect(); place(at = Math.max(0, Math.min(n - 1, Math.round((e.clientX - box.left) / box.width * (n - 1))))); });
   el.addEventListener('pointerleave', off);
   el.addEventListener('blur', off);

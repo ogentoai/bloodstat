@@ -64,6 +64,12 @@ test "every page shows, and what visitors type stays text" {
             s.old_tokens.push(evil.clone())
         })?
         let me = signed_in(s.key)
+        let on = body_of(http.call(.Get, "/?range=7d", me))
+        assert on.contains("Hide comparison") && on.contains("Previous 0") && on.contains("dashed previous period") && on.contains("class=\"before\"")
+        let off = body_of(http.call(.Get, "/?range=7d&metric=views&compare=off&f=event%3Dpaid", me))
+        assert off.contains("Compare with previous period") && !off.contains("class=\"before\"")
+        assert off.contains("metric=views&f=event%3Dpaid&compare=off") && off.contains("metric=visitors&range=7d&f=event%3Dpaid&compare=off")
+        assert !body_of(http.call(.Get, "/?range=all", me)).contains("Hide comparison")
         let issue = ask("SELECT properties.$$issue FROM events WHERE event = '$$exception'", 1)?.rows[0][0].show()
         let pages = PAGES_ALL.to_vec()
         for p in ["/error?id=$issue", "/replay?id=s1", "/errors?show=solved", "/sql?q=${encode("SELECT event, properties.$$browser FROM events")}", "/sql?as=bars&q=${encode("SELECT event, count() FROM events GROUP BY 1")}", "/sql?q=${encode(evil)}", "/people?find=${encode(evil)}", "/?f=${encode("$$browser=$evil")}"] { pages.push(p.clone()) }
@@ -163,6 +169,28 @@ priv fn sum(xs: [f64]) -> f64 {
     let s = 0.0
     for x in xs { s += x }
     s
+}
+
+test "overview keeps previous visit statistics without current visits" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.tasks.PoolTasks, People.Memory, Store.Disk("/d", false), Desk.Disk("/d"), Replays.Disk("/d"), Heat.Disk("/d"), Maps.Disk("/d"), Crowd.Here, Front } {
+        let now = days_from_civil(2026, 12, 31) * DAY_MS
+        let first = now - 61 * DAY_MS
+        let start = now - 30 * DAY_MS
+        for t in [first - 1, first, first + 60000, start - 1, start, now, now + 1] {
+            let session = if t < first + DAY_MS { "one" } else { "two" }
+            let name = if t >= start { "later" } else { "$$pageview" }
+            let _ = Store.add("{\"event\":\"$name\",\"api_key\":\"phc_a\",\"distinct_id\":\"b$t\",\"timestamp\":$t,\"properties\":{\"$$session_id\":\"$session\"}}", Arrival { now, tokens: ["phc_a"] }, false)?
+        }
+        let query = Ask { post: false, path: "/", query: "range=30d&metric=views&f=event%3D%24pageview", now, home: "" }
+        let html = body_of(overview(query))
+        assert html.contains("Previous 30 s") && html.contains("Previous 50%") && html.contains("Previous 3")
+        assert html.contains("-3 (-100%)")
+        assert body_of(overview(Ask { query: "f=event%3Dabsent", ..query.clone() })).contains("No previous visits")
+        let s = span_of(query)
+        let before = buckets(s, "count()", "timestamp >= '${iso(first)}' AND timestamp < '${iso(start)}'", 31 * DAY_MS, now)
+        assert before[0] == 2.0 && before[30] == 1.0 && sum(before) == 3.0
+        assert body_of(overview(Ask { query: "f=event%3Dlater", ..query })).contains("+2</i>")
+    }
 }
 
 test "charts count everybody once and leave nothing out" {

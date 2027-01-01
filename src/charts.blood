@@ -94,6 +94,7 @@ pub struct Series {
     pub marks: Vec<(u64, str)> = []
     pub values: Vec<f64> = []
     pub before: Vec<f64> = []
+    pub before_labels: Vec<str> = []
     pub unit: str = ""
     /// The last value is still growing.
     pub open_end: bool = false
@@ -106,7 +107,9 @@ priv fn Series.json(s: Series) -> str {
     for i in 0..s.values.len() { out.push("${if i > 0 { "," } else { "" }}${show_num(s.values[i])}") }
     out.push("],\"before\":[")
     for i in 0..s.before.len() { out.push("${if i > 0 { "," } else { "" }}${show_num(s.before[i])}") }
-    out.push("],\"unit\":${std.json.encode(s.unit)},\"money\":${s.money}}")
+    out.push("]")
+    if s.before_labels.len() > 0 { out.push(",\"beforeLabels\":${std.json.encode(s.before_labels)}") }
+    out.push(",\"unit\":${std.json.encode(s.unit)},\"money\":${s.money}}")
     esc(out)
 }
 
@@ -131,7 +134,8 @@ pub fn pool(s: Series) -> str {
     let top = s.top()
     let xs = s.places()
     let ys: Vec<f64> = [236.0 - v / top * 212.0 for v in s.values]
-    let out = "<figure class=\"pool\" style=\"margin-block:0\" data-chart=\"${s.json()}\" role=\"img\" aria-label=\"${esc(s.unit)} over time, at most ${pretty(top)}\"><svg viewBox=\"0 0 1000 264\" preserveAspectRatio=\"none\">"
+    let legend = if s.before.len() == n && n > 1 { "<div class=\"keys comparison\"><span><i></i>Current</span><span><i class=\"dashed\"></i>Previous</span></div>" } else { "" }
+    let out = "$legend<figure class=\"pool\" style=\"margin-block:0\" data-chart=\"${s.json()}\" role=\"img\" aria-label=\"${esc(s.unit)} over time${if s.before.len() > 0 { ", current period and dashed previous period" } else { "" }}, at most ${pretty(top)}\"><svg viewBox=\"0 0 1000 264\" preserveAspectRatio=\"none\">"
     out.push("<path class=\"rule\" d=\"M0 24H1000\"/>")
     if n > 1 {
         let closed = if s.open_end { n - 1 } else { n }
@@ -139,11 +143,16 @@ pub fn pool(s: Series) -> str {
         if s.open_end { out.push("<path class=\"today\" d=\"M${coord(xs[n - 2])} ${coord(ys[n - 2])}L1000 ${coord(ys[n - 1])}V237H${coord(xs[n - 2])}Z\"/>") }
     }
     out.push("<path class=\"floor\" d=\"M0 236H1000V264H0Z\"/>")
-    if s.before.len() == n && n > 1 { out.push("<path class=\"before\" d=\"M${curve(xs, [236.0 - v / top * 212.0 for v in s.before])}\"/>") }
+    if legend.len() > 0 {
+        let path = curve(xs, [236.0 - v / top * 212.0 for v in s.before])
+        // Keep a light gap around the dashes wherever the two periods cross.
+        out.push("<path class=\"halo\" d=\"M$path\"/><path class=\"before\" d=\"M$path\"/>")
+    }
     out.push("</svg><span class=\"tick\">${esc(s.mark(top))}</span>")
     for k in 0..s.marks.len() {
         let (i, name) = s.marks[k]
-        out.push("<span class=\"day k${k % 4}\" style=\"left:${coord(i.to_f64() * 100.0 / std.num.max(n - 1, 1).to_f64())}%\">${esc(name)}</span>")
+        let edge = if i * 8 < n { " first" } else if (n - 1 - i) * 8 < n { " last" } else { "" }
+        out.push("<span class=\"day k${k % 4}$edge\" style=\"left:${coord(i.to_f64() * 100.0 / std.num.max(n - 1, 1).to_f64())}%\">${esc(name)}</span>")
     }
     out.push("</figure>")
     out

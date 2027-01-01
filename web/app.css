@@ -71,7 +71,12 @@ a.figure:hover span { color: var(--ink) }
 .pool .fill { fill: var(--blood) }
 .pool .today { fill: var(--blood); opacity: .55 }
 .pool .floor { fill: var(--clot) }
-.pool .before { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 5 5; opacity: .55; vector-effect: non-scaling-stroke }
+.pool .before, .pool .halo { fill: none; stroke: var(--ink); stroke-width: 2; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke }
+.pool .halo { stroke: var(--page); stroke-width: 4 }
+.keys.comparison { margin: 0 0 6px }
+.keys .dashed { background: none; border-top: 2px dashed var(--ink); border-radius: 0 }
+.chart-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.pool:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px }
 .pool .rule { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke }
 .pool .tick { position: absolute; left: 32px; top: 2px; font-size: 13px; color: var(--soft) }
 .pool .day { position: absolute; bottom: 5px; font-size: 13px; color: var(--on-blood); transform: translateX(-50%); white-space: nowrap }
@@ -229,8 +234,11 @@ legend { font-weight: 700; font-size: 16px; padding: 0; margin-bottom: 8px }
 .chart .rule { stroke: var(--line); vector-effect: non-scaling-stroke }
 .chart .tick { position: absolute; left: 0; top: 0; font-size: 13px; color: var(--soft) }
 .chart .day { position: absolute; bottom: -2px; font-size: 13px; color: var(--soft); transform: translateX(-50%); white-space: nowrap }
-.chart .day.first { transform: none }
-.chart .day.last { transform: translateX(-100%) }
+.chart .day.first, .pool .day.first { transform: none }
+.chart .day.last, .pool .day.last { transform: translateX(-100%) }
+/* Allow room for the full weekday at the edges of the overview. */
+@container (max-width: 840px) { .pool .day.k1, .pool .day.k3 { display: none } }
+@container (max-width: 410px) { .pool .day.k2 { display: none } }
 /* Every second name goes when there is little room, and then every second of the rest. */
 .pool, .chart { container-type: inline-size }
 @container (max-width: 640px) { .day.k1, .day.k3 { display: none } }

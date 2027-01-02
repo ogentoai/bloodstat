@@ -11,6 +11,8 @@ const HELP: str = "Bloodstat counts what people do in your app. It takes events 
   bloodstat import FILE       add events from a file: PostHog's JSON, one event or batch on a line.
                               A dash instead of a name reads them from another program.
                               Events that are there already are left out, by their uuid
+  bloodstat erase ID          show what is here about the person with this distinct_id.
+                              With --yes it is erased, for good. Stop the server first
 
   --data DIR      another folder                      (or BLOODSTAT_DATA)
   --port N        another port than 7777              (or PORT)
@@ -38,6 +40,7 @@ priv struct Options {
     days: u64 = 60
     json: bool = false
     print: bool = false
+    yes: bool = false
     rest: Vec<str> = []
 }
 
@@ -65,6 +68,10 @@ priv fn read_options(args: Vec<str>, port: str, data: str, postgres: str) -> Opt
                 }
                 "--print" => {
                     o.print = true
+                    continue
+                }
+                "--yes" => {
+                    o.yes = true
                     continue
                 }
                 "--version" | "--help" => {
@@ -124,6 +131,7 @@ pub fn main() -> u8 {
                 "serve" | "demo" => serve(o)?
                 "ask" => ask_here(o)?
                 "import" => import_files(o)?
+                "erase" => erase_here(o)?
                 v => fail Usage { why: "There is no command $v" }
             }
             0
@@ -329,6 +337,36 @@ priv fn import_files(o: Options) needs { std.sys.Host, std.tasks.Tasks } fails {
         if o.postgres.len() > 0 { copy_import(std.sync.Atomic.new<bool>(false), o.data, o.postgres) }
     }
 }
+
+/// Erases one person, or says what there is to erase.
+priv fn erase_here(o: Options) needs { std.sys.Host } fails { std.sys.IoError, BadPart, Usage, Busy } {
+    if o.rest.len() != 1 || o.rest[0].len() == 0 { fail Usage { why: "Name one person, by a distinct_id" } }
+    let id = o.rest[0]
+    if !std.sys.Fs.exists("${o.data}/seed")? { fail Usage { why: "There are no events in the folder ${o.data}" } }
+    let guard = lock_folder(o.data)?
+    defer std.sys.Fs.close(move guard) ?? ()
+    if o.postgres.len() > 0 || has_copy(o.data)? {
+        fail Usage { why: "This folder has a copy in Postgres, and erasing somebody there isn't possible yet. Start without the copy, move the folder ${o.data}/postgres away, and delete the person in Postgres yourself" }
+    }
+    provide { People.Disk(o.data.clone()), Store.Disk(o.data.clone(), false) } {
+        let t = erase(o.data, id, o.yes)?
+        if !t.any() && People.owner(std.hash.wyhash(id, Store.seed())) is .None { fail Usage { why: "Nobody in the folder ${o.data} has the id $id" } }
+        let what = "${some(t.events, "event")}, ${some(t.replays, "recording")}, ${some(t.heat, "place")} on heatmaps, ${some(t.lists, "place")} on fixed lists and ${some(t.flags, "remembered flag")}"
+        let others = [x.clone() for x in t.ids if x != id]
+        let known = if others.len() == 0 { "" } else { " (also ${std.text.join([others[i].clone() for i in 0..std.num.min(others.len(), 5)], ", ")}${if others.len() > 5 { " and ${with_commas(others.len() - 5)} more" } else { "" }})" }
+        if o.yes {
+            std.sys.Stdio.write_out("Erased $id$known: $what.\nBackups of the folder still have them.\n")?
+        } else {
+            std.sys.Stdio.write_out("This is here about $id$known: $what.\nNothing is erased yet. Add --yes to do that. There is no way back.\n")?
+        }
+        for name in t.named_in { std.sys.Stdio.eprintln("You used one of these ids yourself, in ${o.data}/$name. That stays, until you change it on the dashboard.") }
+    }
+}
+
+priv fn some(n: u64, thing: str) -> str { "${with_commas(n)} $thing${if n == 1 { "" } else { "s" }}" }
+
+/// Whether Postgres has events from this folder, or still waits for some.
+priv fn has_copy(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists("$dir/postgres")? && std.sys.Fs.list("$dir/postgres")?.len() > 0 }
 
 /// What came of a file: events that are new, events that were here already, and lines that made no sense.
 priv struct Imported {

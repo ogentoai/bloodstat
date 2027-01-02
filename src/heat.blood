@@ -478,6 +478,49 @@ priv fn Shelf.pack_day(mut s: Shelf, i: u64) needs { std.sys.Fs } fails { std.sy
     s.days[i] = Day { day: d.day, gen: d.gen + 1, packed: bytes.len() }
 }
 
+/// Leaves out what some visitors did, and says how many places that were. Without `go` it only counts them.
+pub fn Shelf.leave_out(mut s: Shelf, who: Set<u32>, go: bool) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let places: u64 = 0
+    let i: u64 = 0
+    while i < s.days.len() {
+        let d = s.days[i].clone()
+        let found = false
+        let rest: Vec<Block> = []
+        for b in s.blocks(d)? {
+            let kept = Block { sum: PageHeat { page: b.sum.page.clone() } }
+            let h = Hand {}
+            let at: u64 = 0
+            while h.visit(b.bytes) {
+                let entry = b.bytes.view_range(at, h.end)
+                if who.contains(h.who) {
+                    found = true
+                    let hand = Hand {}
+                    while hand.next(entry) { places += 1 }
+                } else {
+                    kept.bytes.push_bytes(entry)
+                    kept.count(entry)
+                }
+                at = h.end
+                h.at = at
+            }
+            if kept.bytes.len() > 0 { rest.push(move kept) }
+        }
+        if go && found {
+            if rest.len() == 0 {
+                s.drop_day(i)?
+                std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(s.dir))?
+                continue
+            }
+            let bytes = pack_blocks(rest, d.gen + 1)
+            std.sys.Fs.write_durable(s.pack_path(d.day), bytes, .Ordered)?
+            if d.log > 0 { std.sys.Fs.remove(s.log_path(d))? }
+            s.days[i] = Day { day: d.day, gen: d.gen + 1, packed: bytes.len() }
+        }
+        i += 1
+    }
+    places
+}
+
 priv fn Shelf.drop_day(mut s: Shelf, i: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     let d = s.days[i].clone()
     if d.packed > 0 { std.sys.Fs.remove(s.pack_path(d.day))? }

@@ -72,6 +72,28 @@ Both are on the page **Set up**. To choose the key yourself, set `BLOODSTAT_KEY`
 
 Days begin at midnight where the server is. To choose another place, start Bloodstat with the time zone in `TZ`, such as `TZ=Europe/Amsterdam`. In the file for systemd that is the line `Environment=TZ=Europe/Amsterdam`.
 
+## Erase one person
+
+Somebody can ask you to delete what you know about them. Stop the server first, and look at what is there. Any `distinct_id` of that person will do, such as the one that your app gives to `identify`:
+
+```bash
+sudo systemctl stop bloodstat
+sudo -u bloodstat bloodstat erase ada@example.com --data /var/lib/bloodstat
+```
+
+Add `--yes` to erase it, and start the server again:
+
+```bash
+sudo -u bloodstat bloodstat erase ada@example.com --data /var/lib/bloodstat --yes
+sudo systemctl start bloodstat
+```
+
+- **What goes:** their events under every id, from before and after they signed in, with their recordings, their places on heatmaps and on fixed lists, and what flags remember about them. There is no way back.
+- **If it is broken off,** run it again.
+- **Who comes back** with the same id is somebody new.
+- **What stays:** backups of the folder, and what you typed yourself, such as a cohort with their e-mail address. The command says so if it finds one. Events of other people can also name them, for example if two people used the same browser.
+- **With [a copy in Postgres](postgres.md)** it refuses, because the copy would still have everything.
+
 ## Backups and updates
 
 - **Who can look inside:** only the user that runs it. Your key is in the data folder, so keep it that way.

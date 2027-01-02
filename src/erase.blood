@@ -1,0 +1,260 @@
+/// Takes one person out of a folder, with everything they did. No server may use the folder at that time.
+namespace bloodstat
+
+/// What a folder has about somebody.
+pub struct Traces {
+    /// Every id by which they are known.
+    pub ids: Vec<str> = []
+    pub events: u64 = 0
+    pub replays: u64 = 0
+    /// Places on heatmaps.
+    pub heat: u64 = 0
+    /// Places on fixed lists.
+    pub lists: u64 = 0
+    /// Flags that remember them.
+    pub flags: u64 = 0
+    /// Files with what you typed yourself that have one of the ids. They stay as they are.
+    pub named_in: Vec<str> = []
+}
+
+pub fn Traces.any(t: Traces) -> bool { t.events + t.replays + t.heat + t.lists + t.flags > 0 }
+
+priv struct Wanted {
+    seed: u64
+    person: Option<u32> = .None
+    /// The numbers of all their ids.
+    numbers: Set<u32> = Set.new()
+    ids: Set<str> = Set.new()
+    sessions: Set<str> = Set.new()
+    /// How heat tells them apart.
+    warm: Set<u32> = Set.new()
+}
+
+/// Whether an id is one of theirs.
+priv fn Wanted.has(w: Wanted, id: str) -> bool needs { People } {
+    if w.ids.contains(id) { return true }
+    let .Some(n) = w.person else { return false }
+    People.owner(std.hash.wyhash(id, w.seed)) == .Some(n)
+}
+
+priv fn Wanted.add(mut w: Wanted, entry: [u8]) {
+    let _ = w.ids.insert(entry_text(entry))
+    let _ = w.warm.insert(std.hash.wyhash(entry, w.seed).to_u32())
+}
+
+/// Finds everything about the person with this id. With `go` it is erased as well.
+///
+/// The store doesn't notice that its files changed, so open the folder again after somebody was erased.
+/// The number of the person is the last thing to go. If this is broken off, the next time finds them again.
+pub fn erase(dir: str, id: str, go: bool) -> Traces needs { Store, People, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, BadPart } {
+    if go {
+        Store.flush()?
+        drop_leftovers(dir)?
+    }
+    let given = std.text.from_utf8_lossy(cut(std.bytes.of_str(id), 400))
+    let w = Wanted { seed: Store.seed() }
+    w.person = People.owner(std.hash.wyhash(given, w.seed))
+    if w.person is .Some(n) {
+        let _ = w.numbers.insert(n)
+        for (a, person) in People.merged() { if person == n { let _ = w.numbers.insert(a) } }
+    }
+    let entry: Vec<u8> = []
+    if pack_uuid(std.bytes.of_str(given)) is .Some(b) {
+        entry.push(TAG_UUID)
+        entry.push_bytes(b)
+    } else {
+        entry.push(TAG_STR)
+        entry.push_str(given)
+    }
+    w.add(entry)
+
+    let found = Traces {}
+    let paths: Vec<str> = []
+    let extras = Extras { times: false }
+    let look = Store.look([".distinct_id", "$$session_id", "$$anon_distinct_id", "alias"], std.i64.MIN, std.i64.MAX, extras)
+    for p in look.hot { found.events += study_part(p, mut w) }
+    for plan in look.plans {
+        let n = study_part(plan.load(extras)?, mut w)
+        found.events += n
+        if n > 0 { paths.push(plan.path.clone()) }
+    }
+    found.ids = w.ids.items()
+    found.ids.sort()
+    found.replays = erase_replays(dir, w, go)?
+    found.heat = erase_heat(dir, w.warm, go)?
+    found.lists = erase_lists(dir, w, go)?
+    found.flags = erase_kept(dir, w, go)?
+    for name in ["settings.json", "things.json"] { if names(dir, name, found.ids)? { found.named_in.push(name.clone()) } }
+    if go {
+        for path in paths { erase_rows(path, w.numbers, w.seed)? }
+        if paths.len() > 0 { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$dir/parts"))? }
+        forget_numbers(dir, w.numbers.items())?
+    }
+    found
+}
+
+/// A program that was killed while it wrote a file leaves a piece under another name, with everybody in it. Nobody needs
+/// those, because the file itself is still as it was.
+priv fn drop_leftovers(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for sub in ["", "/parts", "/heat", "/lists", "/replays"] {
+        if !std.sys.Fs.exists("$dir$sub")? { continue }
+        let any = false
+        for f in std.sys.Fs.list("$dir$sub")? {
+            if !f.name.starts_with(".") || !f.name.contains(".blood-tmp-") { continue }
+            std.sys.Fs.remove("$dir$sub/${f.name}")?
+            any = true
+        }
+        if any { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$dir$sub"))? }
+    }
+}
+
+/// Counts the events of the person in a part, and learns their other ids and their visits.
+priv fn study_part(p: Part, mut w: Wanted) -> u64 needs { People } {
+    let who = p.cols[0]
+    for c in [0u64, 2, 3] {
+        for code in 1..p.cols[c].values() + 1 {
+            let e = p.cols[c].entry(code)
+            if (c > 0 || w.numbers.contains(who.numbers[code - 1])) && w.has(entry_text(e)) { w.add(e) }
+        }
+    }
+    let theirs: Vec<bool> = [false]
+    for n in who.numbers { theirs.push(w.numbers.contains(n)) }
+    let events: u64 = 0
+    let visits: Set<u16> = Set.new()
+    for r in 0..who.codes.len() {
+        if !theirs[who.codes[r].to_u64()] { continue }
+        events += 1
+        if r < p.cols[1].codes.len() && p.cols[1].codes[r] != 0 { let _ = visits.insert(p.cols[1].codes[r]) }
+    }
+    for code in visits.items() { let _ = w.sessions.insert(entry_text(p.cols[1].entry(code.to_u64()))) }
+    events
+}
+
+/// Writes a part again without the events of some people. Values that only those had aren't in it any more.
+priv fn erase_rows(path: str, numbers: Set<u32>, seed: u64) needs { std.sys.Fs } fails { std.sys.IoError, BadPart } {
+    let t = part_without(path, numbers, seed)?
+    if t.rows() == 0 { std.sys.Fs.remove(path)? } else { std.sys.Fs.write_durable(path, encode_part(t), .Ordered)? }
+}
+
+priv fn part_without(path: str, numbers: Set<u32>, seed: u64) -> Hot needs { std.sys.Fs } fails { std.sys.IoError, BadPart } {
+    let info = open_part(path)?
+    let keys: Vec<str> = [c.key.clone() for c in info.cols]
+    let hints: Vec<u64> = [i for i in 0..keys.len()]
+    let p = info.plan(keys, mut hints).load(Extras { uuids: true })?
+    let at = info.find(FIXED_COLUMNS[COL_PERSON]) ?? fail BadPart { path: path.clone() }
+    let t = Hot { seed }
+    let stay: Vec<u64> = []
+    for r in 0..p.rows {
+        let code = if r < p.cols[at].codes.len() { p.cols[at].codes[r].to_u64() } else { 0 }
+        if code != 0 && numbers.contains(p.cols[at].numbers[code - 1]) { continue }
+        stay.push(r)
+        t.begin(p.time(r), p.uuids.view_range(r * 16, r * 16 + 16))
+    }
+    for i in 0..keys.len() {
+        let c = t.add_column(keys[i].clone())
+        if p.cols[i].codes.len() == 0 { continue }
+        let now: Vec<u16> = Vec.filled(p.cols[i].values() + 1, 0)
+        let codes: Vec<u16> = Vec.with_capacity(stay.len())
+        for r in stay {
+            let old = p.cols[i].codes[r].to_u64()
+            if old != 0 && now[old] == 0 {
+                let e = p.cols[i].entry(old)
+                let had = t.cols[c].dict.len()
+                now[old] = t.cols[c].dict.intern(e[0], e[1..], seed).to_u16()
+                if t.cols[c].dict.len() > had && p.cols[i].numbers.len() > 0 { t.cols[c].numbers.push(p.cols[i].numbers[old - 1]) }
+            }
+            codes.push(now[old])
+        }
+        t.cols[c].codes = codes
+    }
+    t
+}
+
+/// Recordings that say they are of this person, and those of their visits.
+priv fn erase_replays(dir: str, w: Wanted, go: bool) -> u64 needs { People, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/replays.log"
+    if !std.sys.Fs.exists(path)? { return 0 }
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+    let gone: Set<str> = Set.new()
+    for line in text.lines() {
+        let p: Option<Piece> = try std.json.decode<Piece>(line)
+        if p is .Some(piece) && (w.sessions.contains(piece.s) || w.has(piece.d)) { let _ = gone.insert(piece.s.clone()) }
+    }
+    if !go || gone.len() == 0 { return gone.len() }
+    for s in gone.items() {
+        let file = "$dir/replays/${file_name(s)}"
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$dir/replays"))?
+    let kept = ""
+    for line in text.lines() {
+        let p: Option<Piece> = try std.json.decode<Piece>(line)
+        if p is .Some(piece) && !gone.contains(piece.s) { kept.push("$line\n") }
+    }
+    std.sys.Fs.write_durable(path, std.bytes.of_str(kept), .Ordered)?
+    gone.len()
+}
+
+priv fn erase_heat(dir: str, who: Set<u32>, go: bool) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let shelf = open_shelf(dir)?
+    defer std.sync.Shared.release_mutex(move shelf)
+    let done: Result<u64, std.sys.IoError> = std.sync.Shared.with_mutex(shelf, { mut s => try Shelf.leave_out(mut s, who, go) })
+    done?
+}
+
+/// Fixed lists have an id of everybody who is on them, one on a line.
+priv fn erase_lists(dir: str, w: Wanted, go: bool) -> u64 needs { People, std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$dir/lists")? { return 0 }
+    let n: u64 = 0
+    for f in std.sys.Fs.list("$dir/lists")? { n += erase_lines("$dir/lists/${f.name}", w, go, { line => [plain(line)] })? }
+    n
+}
+
+priv fn erase_kept(dir: str, w: Wanted, go: bool) -> u64 needs { People, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$dir/flags.kept"
+    if !std.sys.Fs.exists(path)? { return 0 }
+    // The first is the flag, and the others are ids.
+    erase_lines(path, w, go, { line =>
+        let all = list_of(line)
+        [plain(all[i]) for i in 1..std.num.max(all.len(), 1)]
+    })?
+}
+
+/// Leaves out the lines with one of their ids. `ids` says which ids are on a line.
+priv fn erase_lines(path: str, w: Wanted, go: bool, ids: str -> Vec<str>) -> u64 needs { People, std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    let kept = ""
+    for line in std.text.from_utf8_lossy(std.sys.Fs.read(path)?).lines() {
+        let theirs = false
+        for x in ids(line) { if w.has(x) { theirs = true } }
+        if theirs { n += 1 } else { kept.push("$line\n") }
+    }
+    if go && n > 0 { std.sys.Fs.write_durable(path, std.bytes.of_str(kept), .Ordered)? }
+    n
+}
+
+/// Whether a file of settings has one of these ids as a text. What you made is JSON inside of JSON there.
+priv fn names(dir: str, name: str, ids: Vec<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$dir/$name")? { return false }
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read("$dir/$name")?)
+    for id in ids {
+        let once = std.json.encode(id)
+        let twice = std.json.encode(once)
+        if text.contains(once) || text.contains(twice[1..twice.len() - 1]) { return true }
+    }
+    false
+}
+
+/// Puts chance in the place of what was made from their ids. Whoever comes back with such an id is somebody new.
+priv fn forget_numbers(dir: str, numbers: Vec<u32>) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    if numbers.len() == 0 { return }
+    let path = "$dir/people.ids"
+    let all = std.sys.Fs.read(path)?
+    let chance = std.sys.Random.bytes(numbers.len() * 8) ?? fail std.sys.IoError { path: "random numbers", kind: .Invalid }
+    for i in 0..numbers.len() {
+        let at = numbers[i].to_u64() * 8
+        if at + 8 > all.len() { continue }
+        for k in 0..8u64 { all[at + k] = chance[i * 8 + k] }
+    }
+    std.sys.Fs.write_durable(path, all, .Ordered)?
+}

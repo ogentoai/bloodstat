@@ -21,9 +21,10 @@ node bench/costs.mjs ./bloodstat     # what AI calls cost, against PostHog's own
 python3 bench/chances.py ./bloodstat  # experiments, against PostHog's own statistics
 python3 bench/insights.py ./bloodstat # trends, funnels and retention, against plain Python
 python3 bench/mistakes.py ./bloodstat # 10,000 mistakes in requests, and what comes of each
+python3 bench/erase.py ./bloodstat   # erase people, kill it on the way, and look for what is left
 ```
 
-The first four also run after every change, on Linux and on a Mac. The others run on Linux.
+The first four also run after every change, on Linux and on a Mac. The others run on Linux, and `erase.py` only when you run it.
 
 ## Change the pages
 

@@ -96,7 +96,7 @@ pub fn Hot.text_at(t: Hot, row: u64, key: str) -> str {
 
 pub fn Hot.is_full(t: Hot) -> bool { t.ts.len() >= PART_ROWS || t.cols.len() >= PART_COLUMNS || t.size >= PART_BYTES }
 
-priv fn Hot.add_column(mut t: Hot, move key: str) -> u64 {
+pub fn Hot.add_column(mut t: Hot, move key: str) -> u64 {
     let i = t.cols.len()
     t.by_key.insert(key.clone(), i.to_u32())
     let role = role_of(key)

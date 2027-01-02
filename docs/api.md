@@ -68,7 +68,7 @@ In SQL, an error is `properties.$issue`. In the API that is the `fingerprint` of
 ## Differences from PostHog
 
 - **Not in Bloodstat:** actions, logs, alerts, workflows and the data warehouse.
-- **Not yet:** deleting one person. With `--keep`, everything older than some days is deleted.
+- **Not over the API:** deleting one person. [A command](server.md#erase-one-person) does that while the server is stopped. With `--keep`, everything older than some days is deleted.
 - **One of each:** one project, one key and one dashboard. The key reads and changes everything, and has no scopes.
 - **Less SQL:** there are no joins and no `WITH`.
 - **Fewer kinds of questions.** A `TrendsQuery` splits by one property, a `FunnelsQuery` counts steps in their order, and an `ExperimentQuery` compares funnels and means. None of them can compare with the time before. What Bloodstat can't answer, it refuses with a reason.

@@ -306,6 +306,8 @@ pub struct PartPlan {
     pub ts_width: u8
     pub ts_at: u64
     pub uuids_at: u64
+    /// How long the file was. Somebody can be erased from it while another program asks something.
+    pub size: u64
     /// The columns, or `None` where the part doesn't have one.
     pub cols: Vec<Option<ColumnInfo>>
 }
@@ -331,13 +333,14 @@ pub fn PartInfo.plan(p: PartInfo, keys: [str], mut hints: Vec<u64>) -> PartPlan 
             cols.push(.None)
         }
     }
-    PartPlan { path: p.path.clone(), rows: p.rows, min_ts: p.min_ts, max_ts: p.max_ts, ts_width: p.ts_width, ts_at: p.ts_at, uuids_at: p.uuids_at, cols }
+    PartPlan { path: p.path.clone(), rows: p.rows, min_ts: p.min_ts, max_ts: p.max_ts, ts_width: p.ts_width, ts_at: p.ts_at, uuids_at: p.uuids_at, size: p.size, cols }
 }
 
 /// Reads what the plan names, and nothing else.
 pub fn PartPlan.load(p: PartPlan, extras: Extras) -> Part needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(p.path, .Read)?
     defer std.sys.Fs.close(move fd) ?? ()
+    if std.sys.Fs.size(fd)? != p.size { fail std.sys.IoError { path: p.path.clone(), kind: .Invalid } }
     let part = Part { rows: p.rows, min_ts: p.min_ts, max_ts: p.max_ts, ts_width: p.ts_width }
     if extras.times { part.ts = read_range(fd, p.ts_at, p.rows * p.ts_width.to_u64())? }
     if extras.uuids { part.uuids = read_range(fd, p.uuids_at, p.rows * 16)? }
